@@ -1,0 +1,11 @@
+Ortsdatenbank (orte_de.json)
+============================
+
+Quelle:  GeoNames – https://www.geonames.org/
+Daten:   Deutsche Postleitzahlen und Ortsnamen mit Koordinaten
+Lizenz:  Creative Commons Attribution 4.0 (CC BY 4.0)
+         https://creativecommons.org/licenses/by/4.0/
+
+Die Daten wurden für CardMaster LS auf Postleitzahlen, Ortsnamen und
+Koordinaten reduziert. Die Datenbank dient dazu, den Heimatort auch ohne
+Internet aufzulösen.

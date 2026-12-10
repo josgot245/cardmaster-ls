@@ -18,16 +18,20 @@ Aufgaben:
 """
 import io
 import json
+import logging
 import math
+import platform
 import re
 import shutil
 import ssl
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from datetime import date, datetime, time as dtime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 try:
@@ -178,13 +182,183 @@ FORMULAR = APP_DIR / "Spesen.pdf"           # gescanntes Blanko-Formular
 STATE_DATEI = DATA_DIR / "spesen_state.json"  # Abrechnungsstand je Karte
 ORTSCACHE_DATEI = DATA_DIR / "ortscache.json"  # Ortsnamen je Koordinate
 EINSTELLUNGEN_DATEI = DATA_DIR / "einstellungen.json"  # Speicherorte
+LOG_DATEI = DATA_DIR / "cardmaster.log"     # dauerhaftes Protokoll
+ORTE_DATEI = APP_DIR / "orte_de.json"       # mitgelieferte Ortsdatenbank
+
+
+# ------------------------------------------------------------- Protokoll
+# Das Fensterprotokoll geht beim Schliessen verloren. Fuer die Fehlersuche
+# wird zusaetzlich in eine rotierende Datei geschrieben (1 MB, 3 Staende).
+
+_PROTOKOLL = logging.getLogger("cardmaster")
+_PROTOKOLL.setLevel(logging.INFO)
+_PROTOKOLL.propagate = False
+
+
+def _protokoll_einrichten():
+    """Dateihandler einmalig anlegen (Fehler duerfen nie stoeren)."""
+    if _PROTOKOLL.handlers:
+        return
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            LOG_DATEI, maxBytes=1024 * 1024, backupCount=3,
+            encoding="utf-8", delay=True)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)-7s %(message)s",
+            "%Y-%m-%d %H:%M:%S"))
+        _PROTOKOLL.addHandler(handler)
+    except Exception:
+        pass
+
+
+def protokoll(text):
+    """Eine Zeile dauerhaft ins Protokoll schreiben.
+
+    Die Stufe wird wie im Fensterprotokoll aus dem Textanfang abgeleitet.
+    """
+    _protokoll_einrichten()
+    oben = str(text).lstrip().upper()
+    try:
+        if oben.startswith("FEHLER") or "TRACEBACK" in oben:
+            _PROTOKOLL.error("%s", text)
+        elif oben.startswith("WARN") or oben.startswith("ACHTUNG"):
+            _PROTOKOLL.warning("%s", text)
+        else:
+            _PROTOKOLL.info("%s", text)
+    except Exception:
+        pass
+
+
+def protokoll_ausnahme(text):
+    """Fehler samt Traceback ins Protokoll schreiben."""
+    _protokoll_einrichten()
+    try:
+        _PROTOKOLL.error("%s\n%s", text, __import__("traceback").format_exc())
+    except Exception:
+        pass
+
+
+def protokoll_lesen(anzahl=40):
+    """Die letzten Zeilen der Logdatei (alt -> neu) als Liste."""
+    try:
+        zeilen = LOG_DATEI.read_text(encoding="utf-8",
+                                     errors="replace").splitlines()
+    except OSError:
+        return []
+    return zeilen[-anzahl:]
+
+
+# --------------------------------------------------------------- Diagnose
+# Ein Bericht fuer die Fehlersuche: System, Pfade, Zertifikate, Proxy,
+# Offline-Datenbank und die letzten Protokollzeilen. Der Netzwerktest
+# wird getrennt gestartet, damit der Bericht sofort da ist.
+
+def diagnose_bericht(zusatz=None):
+    """System-, Netz- und Konfigurationsdaten als Text (ohne Netzaufrufe)."""
+    zeilen = []
+
+    def z(text=""):
+        zeilen.append(text)
+
+    z("CardMaster LS – Diagnosebericht")
+    z("Erstellt : %s" % datetime.now().strftime("%d.%m.%Y %H:%M:%S"))
+    z("Version  : %s" % VERSION)
+    z("Python   : %s" % sys.version.replace("\n", " "))
+    z("System   : %s" % platform.platform())
+    z("Rechner  : %s / %s" % (platform.machine(), platform.node()))
+    z("Gefroren : %s" % bool(getattr(sys, "frozen", False)))
+    try:
+        wv = sys.getwindowsversion()
+        z("Windows  : %d.%d Build %d" % (wv.major, wv.minor, wv.build))
+    except Exception:
+        pass
+    z()
+    z("Pfade")
+    z("  Programm : %s" % APP_DIR)
+    z("  Daten    : %s" % DATA_DIR)
+    z("  Protokoll: %s" % LOG_DATEI)
+    z("  Ortscache: %s" % ORTSCACHE_DATEI)
+    z()
+    z("Zertifikate")
+    z("  CA-Bundle: %s" % (_CERTIFI_DATEI or "nicht gefunden"))
+    if _CERTIFI_DATEI:
+        try:
+            z("  Groesse  : %d Byte" % Path(_CERTIFI_DATEI).stat().st_size)
+        except OSError:
+            pass
+    try:
+        speicher = ssl.create_default_context().cert_store_stats()
+        z("  Windows  : %s Zertifikate, davon %s CA"
+          % (speicher.get("x509", "?"), speicher.get("x509_ca", "?")))
+    except Exception as e:
+        z("  Windows  : nicht lesbar (%s)" % e)
+    z()
+    z("Proxy")
+    try:
+        proxys = urllib.request.getproxies()
+    except Exception:
+        proxys = {}
+    if proxys:
+        for schluessel, wert in sorted(proxys.items()):
+            z("  %s = %s" % (schluessel, wert))
+    else:
+        z("  keiner eingetragen")
+    z()
+    z("Offline-Ortsdatenbank")
+    daten = _orte_daten()
+    if daten:
+        z("  %s vorhanden" % ORTE_DATEI.name)
+        z("  %d Postleitzahlen, %d Ortsnamen, %d Punkte"
+          % (len(daten.get("plz") or {}), len(daten.get("orte") or {}),
+             len(daten.get("punkte") or [])))
+    else:
+        z("  FEHLT (%s)" % ORTE_DATEI)
+    if zusatz:
+        z()
+        z("Netzwerktest (Suchbegriff „Bremen“)")
+        for eintrag in zusatz:
+            z("  " + eintrag)
+    z()
+    z("Letzte Protokollzeilen")
+    eintraege = protokoll_lesen(30)
+    if eintraege:
+        for eintrag in eintraege:
+            z("  " + eintrag)
+    else:
+        z("  (noch keine)")
+    return "\n".join(zeilen)
+
+
+def diagnose_netz(timeout=8.0):
+    """Alle Suchdienste einmal mit kurzem Timeout testen."""
+    ergebnisse = []
+    for name, suche in (
+            ("Offline", lambda: _offline_suche("Bremen")),
+            ("Nominatim", lambda: _nominatim_suche("Bremen", timeout=timeout)),
+            ("Photon", lambda: _photon_suche("Bremen", timeout=timeout)),
+            ("Open-Meteo", lambda: _openmeteo_suche("Bremen", timeout=timeout))):
+        start = time.monotonic()
+        try:
+            treffer = suche()
+            dauer = time.monotonic() - start
+            if treffer:
+                ergebnisse.append("%s: OK %.4f, %.4f (%.1f s)"
+                                  % (name, treffer[0], treffer[1], dauer))
+            else:
+                ergebnisse.append("%s: kein Treffer (%.1f s)" % (name, dauer))
+        except Exception as e:
+            dauer = time.monotonic() - start
+            ergebnisse.append("%s: FEHLER %s (%.1f s)" % (name, e, dauer))
+    return ergebnisse
+
 
 # ------------------------------------------------------------------ Version
 # Programmversion (bei jedem Release anheben) und das öffentliche
 # GitHub-Repository, in dem die Releases samt Setup liegen. Die Startseite
 # vergleicht diese Version mit dem neuesten Release und weist auf eine
 # neuere Fassung hin.
-VERSION = "1.4.14"
+VERSION = "1.5.0"
 GITHUB_REPO = "josgot245/cardmaster-ls"
 RELEASES_SEITE = "https://github.com/%s/releases" % GITHUB_REPO
 
@@ -491,6 +665,119 @@ def _url_json(url, timeout, kopf=None):
         return json.loads(antwort.read().decode("utf-8"))
 
 
+# ------------------------------------------------ Ortsdatenbank (offline)
+# Mitgelieferte Daten deutscher Orte und Postleitzahlen (Quelle: GeoNames,
+# CC BY 4.0). Sie loest den Heimatort auch ohne Internet, ohne Zertifikate
+# und ohne Proxy auf. Erst wenn dort nichts passt, werden die Online-
+# Dienste gefragt.
+# Aufbau: {"plz": {"27624": [lat, lon]},
+#          "orte": {"bexhoevede": [lat, lon, "Bexhövede"]},
+#          "punkte": [[lat, lon, "Bexhövede"], ...]}
+
+_ORTE_CACHE = None
+_ORTE_LOCK = threading.Lock()
+_PUNKTE_CACHE = None
+
+
+def _orte_daten():
+    """Offline-Ortsdatenbank einmalig laden (None, wenn sie fehlt)."""
+    global _ORTE_CACHE
+    if _ORTE_CACHE is not None:
+        return _ORTE_CACHE or None
+    with _ORTE_LOCK:
+        if _ORTE_CACHE is not None:
+            return _ORTE_CACHE or None
+        daten = {}
+        try:
+            daten = json.loads(ORTE_DATEI.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            daten = {}
+        _ORTE_CACHE = daten if isinstance(daten, dict) else {}
+    return _ORTE_CACHE or None
+
+
+def _normalisiere_ort(text):
+    """Ortsnamen vergleichbar machen (Kleinschreibung, Umlaute, Zeichen)."""
+    text = (text or "").strip().casefold()
+    text = (text.replace("ä", "ae").replace("ö", "oe")
+                .replace("ü", "ue").replace("ß", "ss"))
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(z for z in text if not unicodedata.combining(z))
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _offline_suche(text, timeout=None):
+    """Ort/PLZ ohne Netz in Koordinaten uebersetzen.
+
+    Reihenfolge: fuenfstellige PLZ, ganzer Text, dann einzelne Woerter
+    (laengste zuerst). Liefert (lat, lon) oder None. ``timeout`` wird nur
+    aus Kompatibilitaet zu den Online-Diensten angenommen.
+    """
+    daten = _orte_daten()
+    if not daten:
+        return None
+    roh = (text or "").strip()
+    treffer = re.search(r"\b(\d{5})\b", roh)
+    if treffer:
+        eintrag = (daten.get("plz") or {}).get(treffer.group(1))
+        if eintrag:
+            return float(eintrag[0]), float(eintrag[1])
+    orte = daten.get("orte") or {}
+    normal = _normalisiere_ort(roh)
+    if normal in orte:
+        eintrag = orte[normal]
+        return float(eintrag[0]), float(eintrag[1])
+    woerter = sorted((w for w in normal.split() if len(w) >= 3),
+                     key=len, reverse=True)
+    for wort in woerter:
+        if wort in orte:
+            eintrag = orte[wort]
+            return float(eintrag[0]), float(eintrag[1])
+    return None
+
+
+def _offline_punkte():
+    """Alle bekannten Punkte (lat, lon, Name) fuer die Rueckwaertssuche."""
+    global _PUNKTE_CACHE
+    if _PUNKTE_CACHE is not None:
+        return _PUNKTE_CACHE or None
+    # Erst die Daten laden (eigene Sperre), dann den Punkte-Cache bauen.
+    # Nicht _orte_daten() innerhalb der Sperre aufrufen: threading.Lock
+    # ist nicht wiedereintrittsfaehig und wuerde blockieren.
+    daten = _orte_daten() or {}
+    with _ORTE_LOCK:
+        if _PUNKTE_CACHE is not None:
+            return _PUNKTE_CACHE or None
+        punkte = []
+        for eintrag in daten.get("punkte") or []:
+            try:
+                lat, lon = float(eintrag[0]), float(eintrag[1])
+                name = str(eintrag[2])
+            except (IndexError, TypeError, ValueError):
+                continue
+            punkte.append((lat, lon, name))
+        _PUNKTE_CACHE = punkte
+    return _PUNKTE_CACHE or None
+
+
+def _offline_reverse(lat, lon, max_km=25.0):
+    """Naechsten bekannten Ort zu einer Koordinate aus der Offline-Datenbank."""
+    punkte = _offline_punkte()
+    if not punkte:
+        return None
+    bester, beste_km = None, None
+    for plat, plon, name in punkte:
+        km = _km_abstand(lat, lon, plat, plon)
+        if beste_km is None or km < beste_km:
+            bester, beste_km = name, km
+            if km < 0.5:      # praktisch identisch, frueher abbrechen
+                break
+    if bester is None or beste_km > max_km:
+        return None
+    return bester
+
+
 def _lade_ortscache():
     try:
         daten = json.loads(ORTSCACHE_DATEI.read_text(encoding="utf-8"))
@@ -631,9 +918,11 @@ def heimatort_aufloesen(text, log=None):
                 return None
         treffer = None
         fehler = None
-        # Drei unabhängige Dienste nacheinander versuchen. Bei Netzwerk-
-        # fehlern (z. B. Handshake-Timeout) wird der naechste versucht.
-        for name, suche in (("Nominatim", _nominatim_suche),
+        # Zuerst die mitgelieferte Offline-Datenbank (funktioniert immer),
+        # danach drei unabhaengige Online-Dienste. Bei Netzwerkfehlern
+        # (z. B. Handshake-Timeout) wird der naechste Dienst versucht.
+        for name, suche in (("Offline", _offline_suche),
+                            ("Nominatim", _nominatim_suche),
                             ("Photon", _photon_suche),
                             ("Open-Meteo", _openmeteo_suche)):
             try:
@@ -681,12 +970,17 @@ def heimat_anzeigename(text, heim=None, log=None):
     if re.fullmatch(
             r"-?\d{1,2}[.,]\d+\s*[,;]\s*-?\d{1,3}[.,]\d+", text):
         if heim is not None:
-            try:
-                name = _nominatim(heim[0], heim[1])
-            except Exception as e:
-                if log:
-                    log("Ortsname für den Heimatort nicht ermittelbar (%s)" % e)
-                name = None
+            # Erst offline suchen; nur wenn dort nichts in der Nähe liegt,
+            # den Online-Dienst fragen.
+            name = _offline_reverse(heim[0], heim[1], max_km=10.0)
+            if name is None:
+                try:
+                    name = _nominatim(heim[0], heim[1])
+                except Exception as e:
+                    if log:
+                        log("Ortsname für den Heimatort nicht ermittelbar (%s)"
+                            % e)
+                    name = None
             if name:
                 return name
         return "%.2f, %.2f" % (heim if heim else (0.0, 0.0))
@@ -731,18 +1025,27 @@ def orte_aufloesen(touren, log=None, nur_cache=False):
                     anfragen.setdefault(key, (lat, lon))
         if not anfragen or nur_cache:
             return
-        for nr, (key, (lat, lon)) in enumerate(anfragen.items()):
-            if nr:
-                time.sleep(1.1)
-            name = None
-            try:
-                name = _nominatim(lat, lon)
-            except Exception as e:
-                if log:
-                    log("Ortsname für %s nicht ermittelbar (%s)" % (key, e))
-                continue      # Netzwerkfehler: nicht cachen, spaeter erneut
+        for key, (lat, lon) in anfragen.items():
+            # Ganz nah an einem bekannten Ort (< 3 km): offline reicht.
+            name = _offline_reverse(lat, lon, max_km=3.0)
+            quelle = "Offline"
+            if name is None:
+                try:
+                    time.sleep(1.1)      # Nutzungsbedingungen von Nominatim
+                    name = _nominatim(lat, lon)
+                    quelle = "Nominatim"
+                except Exception as e:
+                    # Netzwerk-/Zertifikatsfehler: naechsten Ort offline
+                    # suchen, damit der Spesenzettel trotzdem entsteht.
+                    name = _offline_reverse(lat, lon, max_km=30.0)
+                    quelle = "Offline (Ersatz)"
+                    if name is None:
+                        if log:
+                            log("Ortsname für %s nicht ermittelbar (%s)"
+                                % (key, e))
+                        continue   # spaeter erneut versuchen
             if log and name:
-                log("Ort ermittelt: %s (%s)" % (name, key))
+                log("Ort ermittelt: %s (%s, %s)" % (name, key, quelle))
             cache[key] = name or ""
             for t in touren:
                 for seite in ("start", "end"):
@@ -988,7 +1291,7 @@ def _position_standort(positionen, zeit, max_stunden=24.0):
 
 
 def _nacht_zuhause(von, bis, positionen, heim, radius_km, basis=None,
-                   nacht_basis=None, log=None):
+                   nacht_basis=None, log=None, befund=None):
     """Stand der Lkw in der Nacht am Heimatort?
 
     von/bis begrenzen die Nacht (Ende des Vortags, Beginn des Folgetags).
@@ -1022,17 +1325,26 @@ def _nacht_zuhause(von, bis, positionen, heim, radius_km, basis=None,
         if p is None:
             return None
 
-    if _km_abstand(heim[0], heim[1], p["lat"], p["lon"]) <= radius_km:
+    abstand_heim = _km_abstand(heim[0], heim[1], p["lat"], p["lon"])
+
+    def merken(art):
+        if befund is not None:
+            befund.update({"lat": p["lat"], "lon": p["lon"],
+                           "km": abstand_heim, "art": art})
+
+    if abstand_heim <= radius_km:
+        merken("Heimatort")
         return True
     for name, ref in (("Betriebshof", basis), ("Nachtstandort", nacht_basis)):
         if ref is not None and \
                 _km_abstand(ref[0], ref[1], p["lat"], p["lon"]) <= radius_km:
+            merken(name)
             return True
+    merken("entfernt")
     if log:
-        abstand = _km_abstand(heim[0], heim[1], p["lat"], p["lon"])
         log("Nacht %s: Lkw bei %.3f, %.3f — %.1f km vom Heimatort "
             "(%.1f km Betriebshof, %.1f km Nachtstandort)"
-            % (_fmt(von.date()), p["lat"], p["lon"], abstand,
+            % (_fmt(von.date()), p["lat"], p["lon"], abstand_heim,
                _km_abstand(basis[0], basis[1], p["lat"], p["lon"])
                if basis else -1,
                _km_abstand(nacht_basis[0], nacht_basis[1], p["lat"], p["lon"])
@@ -1228,9 +1540,10 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
         luecke = (akt["real_start"] - vor["real_ende"]).total_seconds()
         if luecke >= 24 * 3600:
             continue          # Wochenende/freier Tag beendet den Lauf
+        befund = {}
         zuhause = _nacht_zuhause(vor["real_ende"], akt["real_start"],
                                  positionen, heim, radius_km, basis_pos,
-                                 nacht_basis, log=log)
+                                 nacht_basis, log=log, befund=befund)
         if zuhause is None:
             log("Nacht %s -> %s: keine Position gefunden, echte Zeiten "
                 "werden verwendet." % (_fmt(vor["tag"]), _fmt(akt["tag"])))
@@ -1246,7 +1559,10 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
             elif nacht_sammeln is not None:
                 nacht_sammeln.append({
                     "vor": vor["tag"], "nach": akt["tag"],
-                    "von": vor["real_ende"], "bis": akt["real_start"]})
+                    "von": vor["real_ende"], "bis": akt["real_start"],
+                    "km": befund.get("km"),
+                    "lat": befund.get("lat"), "lon": befund.get("lon"),
+                    "art": befund.get("art")})
         if teilen:
             vor["ende"] = datetime.combine(
                 vor["tag"] + timedelta(days=1), dtime(0, 0))

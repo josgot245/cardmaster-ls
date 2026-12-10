@@ -10,7 +10,7 @@ VO (EG) 561/2006, FPersV und ArbZG angezeigt.
 Die Oberfläche erscheint in den Firmenfarben (Navy `#242E45`, Rot `#9C1006`,
 Grün `#94C11C`) auf hellen Flächen.
 
-> Aktuelle Version: **1.4.4**
+> Aktuelle Version: **1.5.0**
 
 ## Funktionen
 
@@ -20,12 +20,16 @@ Grün `#94C11C`) auf hellen Flächen.
   (Datum, Zeiten, Reiseweg, Fahrzeug, km, exakte Dauer — ohne Rundung)
 - **Tageszeilen je Kalendertag** bei gesetztem Heimatort; Nächte außerhalb des
   Wohnorts (ca. 8 km) werden um 00:00 geteilt
-- **Ortsnamen** automatisch über OpenStreetMap (Nominatim), dauerhaft gecacht
-  (`ortscache.json`)
+- **Heimatort-Suche offline**: mitgelieferte Orts-/PLZ-Datenbank (GeoNames,
+  CC BY 4.0); Online-Dienste (Nominatim, Photon, Open-Meteo) nur als Ergänzung
+- **Ortsnamen** automatisch über OpenStreetMap (Nominatim) oder offline,
+  dauerhaft gecacht (`ortscache.json`)
 - **Abrechnungsstand je Fahrerkarte** (`spesen_state.json`), Ergänzungsblätter
   als `…_2.pdf`
 - **Kartendaten ansehen**: 24-Stunden-Zeitstrahl, Kreisdiagramm, Verstöße/Events
 - **Rechtsgrundlagen**: Kennzahlen und Vorschriften (Lenk-, Ruhe-, Arbeitszeit)
+- **Diagnose**: Bericht kopieren, Netzwerktest, dauerhaftes Protokoll
+  (`cardmaster.log`)
 - **Installer** (Inno Setup) mit wählbarem Installationsordner sowie
   Desktop- und Startmenü-Verknüpfung
 
@@ -34,7 +38,7 @@ Grün `#94C11C`) auf hellen Flächen.
 Fertiges Setup starten:
 
 ```
-installer\Ausgabe\CardMaster-Setup-1.4.4.exe
+installer\Ausgabe\CardMaster-Setup-1.5.0.exe
 ```
 
 Keine Administratorrechte nötig. Die Installation enthält alles Erforderliche
@@ -71,13 +75,17 @@ oder `CardMaster LS starten.bat`. Kommandozeile:
 
 ## Selbst bauen
 
-1. `installer_bauen.bat` starten (erzeugt `CardMaster LS.exe` via PyInstaller,
+1. Einmalig die Abhängigkeiten installieren:
+   `py -m pip install -r requirements.txt pyinstaller pillow`
+2. `installer_bauen.bat` starten (erzeugt `CardMaster LS.exe` via PyInstaller,
    inkl. Icon und Setup-Grafiken aus `assets`).
-2. Setup kompilieren:
+3. Setup kompilieren:
 
    ```
    "C:\Users\joshu\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\cardmaster.iss
    ```
+4. Prüfsumme erzeugen:
+   `py installer\checksumme.py installer\Ausgabe\CardMaster-Setup-1.5.0.exe`
 
 ## Projektstruktur
 
@@ -95,6 +103,9 @@ oder `CardMaster LS starten.bat`. Kommandozeile:
 | `spesenzettel.py` | Kommandozeilen-Einstieg |
 | `installer/` | Inno-Setup-Skript, Icon-/Grafik-Generatoren, Version |
 | `installer_bauen.bat` | eigenständige `CardMaster LS.exe` bauen |
+| `orte_de.json` | Offline-Ortsdatenbank (PLZ/Orte, GeoNames CC BY 4.0) |
+| `tests/` | Unit-Tests (`py -m unittest discover -s tests -v`) |
+| `.github/workflows/` | GitHub-Action: Syntaxprüfung und Tests bei jedem Push |
 | `sampledata/` | Beispiel-`.ddd`-Dateien zum Testen |
 
 ## Hinweis
@@ -106,6 +117,11 @@ selbst prüfen bzw. mit dem Arbeitgeber abstimmen.
 ## Entwicklungshinweise
 
 - Python 3.14, PyInstaller, Inno Setup 6 (per winget).
+- Tests: `py -m unittest discover -s tests -v`; die GitHub-Action führt
+  zusätzlich `py_compile` für alle Module aus.
+- Release-Prüfsumme: `py installer\checksumme.py
+  installer\Ausgabe\CardMaster-Setup-1.5.0.exe` erzeugt die Datei
+  `CardMaster-Setup-1.5.0.exe.sha256` für den Download.
 - Persönliche Fahrerkarten-Daten (`.DDD`), Caches (`ortscache.json`,
-  `spesen_state.json`) und Build-Artefakte sind per `.gitignore`
-  ausgeschlossen.
+  `spesen_state.json`), das Laufzeitprotokoll (`cardmaster.log`) und
+  Build-Artefakte sind per `.gitignore` ausgeschlossen.

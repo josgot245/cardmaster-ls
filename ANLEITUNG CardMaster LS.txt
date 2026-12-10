@@ -1,7 +1,7 @@
 CardMaster LS — Spesenzettel aus der Fahrerkarte — Anleitung
 ============================================================
 
-CardMaster LS (Version 1.4.14) liest die digitale Fahrerkarte
+CardMaster LS (Version 1.5.0) liest die digitale Fahrerkarte
 (Tachographenkarte) über einen USB-Kartenleser aus und befüllt daraus
 automatisch den Spesenzettel „Reisekostenabrechnung“ auf dem
 gescannten Originalformular. Zusätzlich zeigt es die Kartendaten des
@@ -11,6 +11,24 @@ Das Fenster erscheint in den Firmenfarben von LS Logistik (Dunkelblau
 #242E45, Rot #9C1006, Grün #94C11C) auf hellen Flächen. Farben,
 Schriften und die Gestaltung der Bedienelemente sind zentral in der
 Datei stil.py hinterlegt und lassen sich dort anpassen.
+
+Neu in Version 1.5.0
+--------------------
+• Heimatort jetzt auch ohne Internet: Eine mitgelieferte Ortsdatenbank
+  (deutsche Postleitzahlen und Ortsnamen) löst Ort oder PLZ sofort auf.
+  Die Online-Dienste werden nur noch gefragt, wenn dort nichts passt.
+  Das funktioniert auch auf Geräten mit fehlenden Zertifikaten oder
+  Firmenproxy. (Ortsdaten: GeoNames, CC BY 4.0.)
+• Nächte-Rückfrage übersichtlicher: Knöpfe „Alle zuhause“, „Alle im Lkw“
+  und „Umkehren“ sparen das Anklicken jeder einzelnen Nacht. Zu jeder
+  Nacht steht der erkannte Abstand des Lkw vom Heimatort.
+• Neue Diagnose im Reiter Einstellungen: „Bericht kopieren“ sammelt
+  Version, System, Pfade, Zertifikate, Proxy, Offline-Ortsdatenbank und
+  die letzten Protokollzeilen. „Netzwerk testen“ prüft alle Suchdienste.
+  „Logdatei öffnen“ zeigt das dauerhafte Protokoll (cardmaster.log).
+• Dauerhaftes Protokoll: Alle Meldungen werden zusätzlich in eine
+  rotierende Logdatei im Datenordner geschrieben (max. 1 MB, 3 Stände).
+  Unerwartete Fehler werden dort mit vollständiger Spur festgehalten.
 
 Neu in Version 1.4.14
 ---------------------
@@ -184,7 +202,7 @@ Neu in Version 1.4.2
 
 Installation (einmalig)
 -----------------------
-Setup starten:   installer\Ausgabe\CardMaster-Setup-1.4.14.exe
+Setup starten:   installer\Ausgabe\CardMaster-Setup-1.5.0.exe
                   (Doppelklick, dann „Weiter“ — keine Administrator-Rechte nötig)
 
 Im Assistenten lässt sich der Installationsordner frei wählen
@@ -352,12 +370,13 @@ Position (GPS). CardMaster LS liest beide Kartengenerationen aus:
   • Aus den GNSS-Positionen ermittelt das Programm die Ortsnamen der
     Fahrten (Start und Ziel) und trägt im Spesenzettel z. B.
     „Barnstorf → Bremen, Fzg. HB-B 2348, 46 km“ ein.
-  • Die Ortsnamen werden einmalig online über OpenStreetMap
-    (Nominatim) ermittelt und dauerhaft im Datenordner gespeichert
+  • Liegt eine Position höchstens 3 km von einem Ort der
+    mitgelieferten Datenbank entfernt, wird dessen Name sofort offline
+    verwendet. Sonst fragt das Programm einmalig OpenStreetMap
+    (Nominatim) und speichert das Ergebnis dauerhaft im Datenordner
     (ortscache.json) — jede Position wird also nur ein einziges Mal
-    angefragt. Ohne Internetverbindung werden ersatzweise die
-    Koordinaten angezeigt; sobald wieder Internet vorhanden ist,
-    werden die Namen nachgeholt.
+    angefragt. Schlägt die Online-Abfrage fehl, wird der nächste
+    bekannte Ort aus der Offline-Datenbank genommen (bis 30 km).
   • Ältere Karten der 2. Generation (z. B. aus 2021) besitzen einige
     später ergänzte Dateien noch nicht (u. a. Grenzübertritte,
     Be-/Entladevorgänge). Diese werden beim Auslesen übersprungen;

@@ -10,7 +10,7 @@ a = Analysis(
     ['C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/spesenzettel_gui.py'],
     pathex=[],
     binaries=[],
-    datas=[('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/Spesen.pdf', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/installer/cardmaster.ico', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/assets', 'assets'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/ANLEITUNG CardMaster LS.txt', '.'), _CA_BUNDLE],
+    datas=[('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/Spesen.pdf', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/installer/cardmaster.ico', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/assets', 'assets'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/ANLEITUNG CardMaster LS.txt', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/orte_de.json', '.'), ('C:/Users/joshu/Documents/Standardprojekt/Fahrerkarte/ORTE-QUELLE.txt', '.'), _CA_BUNDLE],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

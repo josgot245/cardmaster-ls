@@ -55,6 +55,8 @@ class App(tk.Tk):
         stil.skalierung_setzen(self)
         self._fenster_icon()
         self._update_thread = None            # Hintergrund-Update-Prüfung
+        self._diag_thread = None              # Hintergrund-Netzwerktest
+        self.diagnose_var = tk.StringVar()    # Status der Diagnose
         self._update_url = spesen_lib.RELEASES_SEITE
         self.ddd_ordner_var = tk.StringVar()  # Speicherorte (Einstellungen)
         self.pdf_ordner_var = tk.StringVar()
@@ -71,6 +73,10 @@ class App(tk.Tk):
         self._nacht_im_lkw = None             # Nahverkehr: Nächte im Lkw
         self._fenster_platzieren()
         self.protocol("WM_DELETE_WINDOW", self._beenden)
+        self.report_callback_exception = self._ausnahme_melden
+        spesen_lib.protokoll(
+            "CardMaster LS %s gestartet (%s, Datenordner %s)"
+            % (spesen_lib.VERSION, sys.platform, spesen_lib.DATA_DIR))
         # Beim Start einmalig nach einer neueren Version suchen.
         if spesen_lib.update_pruefen_aktiv():
             self.after(800, self.update_suchen)
@@ -454,29 +460,70 @@ class App(tk.Tk):
     # ------------------------------------------------------- Einstellungen
 
     def _einstellungen_seite(self, rahmen):
-        """Eigener Reiter: Update-Prüfung, Kartenleser und Speicherorte."""
-        rahmen.columnconfigure(0, weight=1)
-        rahmen.rowconfigure(5, weight=1)
+        """Eigener Reiter: Updates, Kartenleser, Speicherorte und Diagnose.
 
-        ttk.Label(rahmen, text="Einstellungen",
+        Der Inhalt ist scrollbar, damit die Diagnose-Karte auch bei
+        kleiner Fensterhöhe vollständig erreichbar bleibt.
+        """
+        rahmen.columnconfigure(0, weight=1)
+        rahmen.rowconfigure(0, weight=1)
+        canvas = tk.Canvas(rahmen, highlightthickness=0, bd=0,
+                           background=stil.WEISS)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        leiste = ttk.Scrollbar(rahmen, orient="vertical", command=canvas.yview)
+        leiste.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=leiste.set)
+        inhalt = ttk.Frame(canvas)
+        fenster_id = canvas.create_window((0, 0), window=inhalt, anchor="nw")
+
+        def breite_anpassen(_e=None):
+            canvas.itemconfigure(fenster_id, width=canvas.winfo_width())
+
+        def bereich_anpassen(_e=None):
+            begrenzung = canvas.bbox("all")
+            if not begrenzung:
+                return
+            canvas.configure(scrollregion=begrenzung)
+            if begrenzung[3] > canvas.winfo_height() + 1:
+                leiste.grid()
+            else:
+                leiste.grid_remove()
+
+        def scrollen(e):
+            canvas.yview_scroll(-int(e.delta / 120), "units")
+            return "break"
+
+        def rad_binden(widget):
+            widget.bind("<MouseWheel>", scrollen)
+            for kind in widget.winfo_children():
+                rad_binden(kind)
+
+        canvas.bind("<Configure>", breite_anpassen)
+        inhalt.bind("<Configure>", bereich_anpassen)
+        canvas.bind("<MouseWheel>", scrollen)
+
+        inhalt.columnconfigure(0, weight=1)
+        inhalt.rowconfigure(6, weight=1)
+
+        ttk.Label(inhalt, text="Einstellungen",
                   foreground=stil.NAVY,
                   font=stil.schrift(stil.PT_HERO, True)).grid(
             row=0, column=0, sticky="w", padx=16, pady=(16, 2))
-        ttk.Label(rahmen, foreground=stil.GEDAEMPFT,
+        ttk.Label(inhalt, foreground=stil.GEDAEMPFT,
                   font=stil.schrift(stil.PT_TEXT),
                   text="Updates prüfen, Kartenleser wählen und festlegen, wo "
                        "Karten-Downloads und Spesenzettel gespeichert werden.").grid(
             row=1, column=0, sticky="w", padx=16, pady=(0, 10))
 
         # --- Updates ------------------------------------------------------
-        updates_karte = stil.Karte(rahmen, titel="Updates", padding=(16, 12))
+        updates_karte = stil.Karte(inhalt, titel="Updates", padding=(16, 12))
         updates_karte.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 8))
         self._update_leiste(updates_karte.innen)
 
         # --- Kartenleser --------------------------------------------------
         # Bei mehreren angeschlossenen Lesern kann ein bestimmter gewählt
         # werden; „automatisch“ nimmt den ersten Leser mit Karte.
-        leser_karte = stil.Karte(rahmen, titel="Kartenleser", padding=(16, 12))
+        leser_karte = stil.Karte(inhalt, titel="Kartenleser", padding=(16, 12))
         leser_karte.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
         leser = leser_karte.innen
         leser.columnconfigure(1, weight=1)
@@ -495,7 +542,7 @@ class App(tk.Tk):
         # --- Speicherorte -------------------------------------------------
         # Standard bleibt Dokumente\CardMaster LS; .ddd-Downloads und
         # Spesenzettel-PDFs koennen getrennt umgestellt werden.
-        orte_karte = stil.Karte(rahmen, titel="Speicherorte", padding=(16, 12))
+        orte_karte = stil.Karte(inhalt, titel="Speicherorte", padding=(16, 12))
         orte_karte.grid(row=4, column=0, sticky="new", padx=16)
         orte = orte_karte.innen
         orte.columnconfigure(1, weight=1)
@@ -520,8 +567,100 @@ class App(tk.Tk):
                        "bleiben im Datenordner Dokumente\\CardMaster LS."
                   ).grid(row=2, column=0, columnspan=4, sticky="w",
                          pady=(5, 0))
+
+        # --- Diagnose -----------------------------------------------------
+        diag_karte = stil.Karte(inhalt, titel="Diagnose", padding=(16, 12))
+        diag_karte.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 8))
+        diag = diag_karte.innen
+        diag.columnconfigure(3, weight=1)     # Freiraum rechts der Knöpfe
+        ttk.Label(diag, foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN), wraplength=760,
+                  justify="left",
+                  text="Sammelt Version, System, Pfade, Zertifikate, Proxy, "
+                       "Offline-Ortsdatenbank und die letzten Protokollzeilen. "
+                       "Der Bericht wird in die Zwischenablage kopiert und "
+                       "kann bei Problemen weitergegeben werden."
+                  ).grid(row=0, column=0, columnspan=4, sticky="w",
+                         pady=(0, 6))
+        ttk.Button(diag, text="Bericht kopieren",
+                   style="Akzent.TButton",
+                   command=self._diagnose_kopieren).grid(
+            row=1, column=0, sticky="w")
+        ttk.Button(diag, text="Netzwerk testen",
+                   command=self._diagnose_netz).grid(
+            row=1, column=1, sticky="w", padx=(8, 0))
+        ttk.Button(diag, text="Logdatei öffnen",
+                   command=self._logdatei_oeffnen).grid(
+            row=1, column=2, sticky="w", padx=(8, 0))
+        ttk.Label(diag, textvariable=self.diagnose_var,
+                  foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN), wraplength=760,
+                  justify="left").grid(
+            row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
         self._ordner_anzeigen()
         self._leser_aktualisieren()
+        rad_binden(inhalt)
+        breite_anpassen()
+        bereich_anpassen()
+
+    # ------------------------------------------------------------ Diagnose
+
+    def _diagnose_kopieren(self):
+        """Diagnosebericht in die Zwischenablage legen."""
+        try:
+            text = spesen_lib.diagnose_bericht()
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.diagnose_var.set(
+                "Diagnosebericht in die Zwischenablage kopiert (%d Zeilen)."
+                % len(text.splitlines()))
+            self.log("Diagnosebericht kopiert.")
+        except Exception as e:
+            self.diagnose_var.set("Diagnose nicht möglich: %s" % e)
+
+    def _diagnose_netz(self):
+        """Alle Suchdienste im Hintergrund testen."""
+        if self._diag_thread is not None and self._diag_thread.is_alive():
+            return
+        self.diagnose_var.set("Netzwerk wird getestet …")
+        self._diag_thread = threading.Thread(
+            target=self._diagnose_netz_lauf, daemon=True)
+        self._diag_thread.start()
+
+    def _diagnose_netz_lauf(self):
+        try:
+            ergebnisse = spesen_lib.diagnose_netz()
+        except Exception as e:
+            ergebnisse = ["Netzwerktest fehlgeschlagen: %s" % e]
+        try:
+            self.after(0, self._diagnose_netz_fertig, ergebnisse)
+        except tk.TclError:
+            pass          # Fenster wurde waehrend des Tests geschlossen
+
+    def _diagnose_netz_fertig(self, ergebnisse):
+        try:
+            text = spesen_lib.diagnose_bericht(zusatz=ergebnisse)
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.diagnose_var.set(
+                "Netzwerktest fertig, Bericht kopiert:\n"
+                + "\n".join(ergebnisse))
+            self.log("Diagnose: " + "; ".join(ergebnisse))
+        except Exception as e:
+            self.diagnose_var.set("Diagnose nicht möglich: %s" % e)
+
+    def _logdatei_oeffnen(self):
+        """Logdatei im Standardeditor öffnen."""
+        try:
+            if not spesen_lib.LOG_DATEI.exists():
+                spesen_lib.protokoll("Logdatei angelegt.")
+            if os.name == "nt":
+                os.startfile(str(spesen_lib.LOG_DATEI))
+            else:
+                self.diagnose_var.set("Logdatei: %s" % spesen_lib.LOG_DATEI)
+        except Exception as e:
+            self.diagnose_var.set("Logdatei nicht zu öffnen: %s" % e)
 
     # --------------------------------------------------------- Kartenleser
 
@@ -916,6 +1055,7 @@ class App(tk.Tk):
 
     def _log_einfuegen(self, text):
         """Eine Protokollzeile mit Zeitstempel und Farbstufe anhängen."""
+        spesen_lib.protokoll(text)
         zeit = datetime.now().strftime("%H:%M:%S")
         self.log_text.configure(state="normal")
         self.log_text.insert("end", "[%s] " % zeit, ("zeit",))
@@ -934,6 +1074,12 @@ class App(tk.Tk):
         if oben.startswith("OK") or "FERTIG" in oben or "ERSTELLT" in oben:
             return "ok"
         return "info"
+
+    def _ausnahme_melden(self, art, wert, spur):
+        """Unerwartete Fehler im Fenster und in der Logdatei festhalten."""
+        text = "".join(traceback.format_exception(art, wert, spur))
+        self.log("FEHLER (unerwartet): %s" % wert)
+        spesen_lib.protokoll("FEHLER (unerwartet): %s\n%s" % (wert, text))
 
     # --------------------------------------------------------- Datenquelle
 
@@ -1332,18 +1478,48 @@ class App(tk.Tk):
         rahmen = ttk.Frame(fenster, padding=(16, 14))
         rahmen.pack(fill="both", expand=True)
         rahmen.columnconfigure(0, weight=1)
-        rahmen.rowconfigure(1, weight=1)
+        rahmen.rowconfigure(2, weight=1)
 
         ttk.Label(rahmen, justify="left", wraplength=470,
                   text="Der Lkw stand in diesen Nächten nicht am Heimatort "
                        "(%s).\nBitte die Nächte abwählen, die zuhause "
                        "verbracht wurden." % (self._heim_text or "?")
-                  ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+                  ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+
+        # Schnellauswahl: bei vielen Nächten nicht jede einzeln anklicken.
+        schnell = ttk.Frame(rahmen)
+        schnell.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        status_var = tk.StringVar()
+        eintraege = []
+
+        def aktualisieren():
+            im_lkw = sum(1 for _n, var in eintraege if var.get())
+            status_var.set("%d von %d im Lkw" % (im_lkw, len(eintraege)))
+
+        def alle(wert):
+            for _n, var in eintraege:
+                var.set(wert)
+            aktualisieren()
+
+        def umkehren():
+            for _n, var in eintraege:
+                var.set(not var.get())
+            aktualisieren()
+
+        ttk.Button(schnell, text="Alle zuhause",
+                   command=lambda: alle(False)).pack(side="left")
+        ttk.Button(schnell, text="Alle im Lkw",
+                   command=lambda: alle(True)).pack(side="left", padx=(8, 0))
+        ttk.Button(schnell, text="Umkehren",
+                   command=umkehren).pack(side="left", padx=(8, 0))
+        ttk.Label(schnell, textvariable=status_var,
+                  foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN)).pack(side="right")
 
         # Nur die Nächte werden gescrollt; Kopfzeile und Knöpfe bleiben
         # immer sichtbar.
         listen_rahmen = ttk.Frame(rahmen)
-        listen_rahmen.grid(row=1, column=0, sticky="nsew")
+        listen_rahmen.grid(row=2, column=0, sticky="nsew")
         listen_rahmen.columnconfigure(0, weight=1)
         listen_rahmen.rowconfigure(0, weight=1)
         canvas = tk.Canvas(listen_rahmen, highlightthickness=0,
@@ -1377,17 +1553,19 @@ class App(tk.Tk):
         for widget in (canvas, inhalt):
             widget.bind("<MouseWheel>", scrollen)
 
-        eintraege = []
         for n in naechte:
             var = tk.BooleanVar(value=True)
-            knopf = ttk.Checkbutton(
-                inhalt,
-                text="Nacht %s → %s" % (spesen_lib._fmt(n["vor"]),
-                                        spesen_lib._fmt(n["nach"])),
-                variable=var)
+            beschriftung = "Nacht %s → %s" % (spesen_lib._fmt(n["vor"]),
+                                              spesen_lib._fmt(n["nach"]))
+            if n.get("km") is not None:
+                beschriftung += "  ·  Lkw %s km vom Heimatort" % (
+                    ("%.1f" % n["km"]).replace(".", ","))
+            knopf = ttk.Checkbutton(inhalt, text=beschriftung,
+                                    variable=var, command=aktualisieren)
             knopf.pack(anchor="w", pady=1)
             knopf.bind("<MouseWheel>", scrollen)
             eintraege.append((n, var))
+        aktualisieren()
 
         ergebnis = {"ok": False}
 
@@ -1396,7 +1574,7 @@ class App(tk.Tk):
             fenster.destroy()
 
         knoepfe = ttk.Frame(rahmen)
-        knoepfe.grid(row=2, column=0, sticky="e", pady=(12, 0))
+        knoepfe.grid(row=3, column=0, sticky="e", pady=(12, 0))
         ttk.Button(knoepfe, text="Übernehmen", style="Akzent.TButton",
                    command=uebernehmen).pack(side="right")
         ttk.Button(knoepfe, text="Abbrechen",
@@ -1406,7 +1584,7 @@ class App(tk.Tk):
         # Listenhöhe so bemessen, dass Kopf und Knöpfe immer mit draufpassen.
         _ax, _ay, _aw, bildschirm_h = stil.arbeitsflaeche(self)
         listen_hoehe = max(120, min(len(naechte) * 26 + 10,
-                                    bildschirm_h - 250))
+                                    bildschirm_h - 300))
         canvas.configure(width=470, height=listen_hoehe)
         fenster.update_idletasks()
         stil.fenster_einpassen(

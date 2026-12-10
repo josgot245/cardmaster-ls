@@ -16,3 +16,7 @@ installer/Ausgabe/
 orts_cache.json
 spesen_state.json
 sampledata.zip
+
+# Laufzeit-Protokoll
+cardmaster.log
+cardmaster.log.*

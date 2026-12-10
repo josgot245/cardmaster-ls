@@ -38,4 +38,7 @@ echo Fertig: installer\dist\CardMaster LS\CardMaster LS.exe
 echo.
 echo Setup kompilieren:
 echo   "C:\Users\joshu\AppData\Local\Programs\Inno Setup 6\ISCC.exe" "%~dp0installer\cardmaster.iss"
+echo.
+echo Pruefsumme fuer das Release erzeugen:
+echo   py "%~dp0installer\checksumme.py" "%~dp0installer\Ausgabe\CardMaster-Setup-1.5.0.exe"
 pause
