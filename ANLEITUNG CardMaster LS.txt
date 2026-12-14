@@ -419,7 +419,7 @@ werden vor dem Bauen automatisch neu erzeugt:
                                       wizard_small.bmp
 Nach Änderungen an den Assets genügt also ein erneuter Aufruf von
 installer_bauen.bat.
-  "C:\Users\joshu\AppData\Local\Programs\Inno Setup 6\ISCC.exe"
+  "C:\Users\USER\AppData\Local\Programs\Inno Setup 6\ISCC.exe"
   installer\cardmaster.iss
 (Installer-Ordner „Inno Setup 6“ wurde per winget installiert.)
 

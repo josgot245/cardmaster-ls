@@ -82,7 +82,7 @@ oder `CardMaster LS starten.bat`. Kommandozeile:
 3. Setup kompilieren:
 
    ```
-   "C:\Users\joshu\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\cardmaster.iss
+   "C:\Users\USER\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\cardmaster.iss
    ```
 4. Prüfsumme erzeugen:
    `py installer\checksumme.py installer\Ausgabe\CardMaster-Setup-1.5.0.exe`
