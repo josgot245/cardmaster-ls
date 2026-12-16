@@ -358,7 +358,7 @@ def diagnose_netz(timeout=8.0):
 # GitHub-Repository, in dem die Releases samt Setup liegen. Die Startseite
 # vergleicht diese Version mit dem neuesten Release und weist auf eine
 # neuere Fassung hin.
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 GITHUB_REPO = "josgot245/cardmaster-ls"
 RELEASES_SEITE = "https://github.com/%s/releases" % GITHUB_REPO
 
@@ -1098,6 +1098,26 @@ def _fahrzeug_fuer_tour(tour, fahrzeuge):
     return "/".join(sorted(treffer))
 
 
+def _tour_fahrzeugdaten(tour, fahrzeuge):
+    """Kennzeichen und km einer Tour aus den Nutzungszeitraeumen (EF 0505).
+
+    Wird die Karte am selben Tag fuer mehrere Fahrzeuge genutzt und sind die
+    Luecken klein, fasst build_tours die Fahrten zu einer Tour zusammen.
+    Dann zaehlen alle ueberlappenden Nutzungszeitraeume: Kennzeichen
+    kombiniert (z. B. 'HB LS493/HB LS701') und km als Summe der
+    Odometer-Differenzen. Ohne passende Nutzung bleibt es beim bisherigen
+    Verfahren ueber Start/Ende bzw. Odometerbereiche.
+    """
+    treffer = [f for f in fahrzeuge
+               if f[0] and f[4] <= tour["end"] and f[5] >= tour["start"]]
+    if not treffer:
+        return (_fahrzeug_fuer_tour(tour, fahrzeuge),
+                max(0, tour["km1"] - tour["km0"]))
+    regs = sorted({f[0] for f in treffer})
+    km = sum(max(0, f[3] - f[2]) for f in treffer)
+    return "/".join(regs), km
+
+
 def lade_ddd(pfad):
     """.ddd-Download auswerten. Rueckgabe: dict mit Karten- und Fahrtdaten."""
     pfad = Path(pfad)
@@ -1144,9 +1164,8 @@ def lade_ddd(pfad):
         t["tag"] = s.date()
         t["beginn"] = s.strftime("%H:%M")
         t["ende"] = e.strftime("%H:%M")
-        t["km"] = t["km1"] - t["km0"]
+        t["fahrzeug"], t["km"] = _tour_fahrzeugdaten(t, fahrzeuge)
         t["dauer"] = dauer_exakt(t["start"], t["end"])
-        t["fahrzeug"] = _fahrzeug_fuer_tour(t, fahrzeuge)
         t["start_ort"] = t["end_ort"] = None
         t["laender"] = laender_fuer_zeitraum(
             t["start"], t["end"], grenzen, places)
@@ -1439,15 +1458,18 @@ def leere_raender_entfernen(zeilen):
 
 
 def _fahrzeug_fuer_tag(tag, touren):
-    """Kennzeichen des Fahrzeugs, das an diesem Kalendertag genutzt wurde."""
-    treffer = []
+    """Kennzeichen des/der Fahrzeuge, die an diesem Kalendertag genutzt wurden."""
+    platten = []
     for t in touren:
         s = t["start"].astimezone(spesen_daten.BERLIN).date()
         e = t["end"].astimezone(spesen_daten.BERLIN).date()
         if s <= tag <= e and t.get("fahrzeug"):
-            treffer.append(t["fahrzeug"])
-    if treffer:
-        return max(sorted(set(treffer)), key=treffer.count)
+            for reg in str(t["fahrzeug"]).split("/"):
+                reg = reg.strip()
+                if reg and reg not in platten:
+                    platten.append(reg)
+    if platten:
+        return "/".join(sorted(platten))
     if not touren:
         return ""
     t = min(touren, key=lambda x: min(

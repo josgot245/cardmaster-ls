@@ -10,14 +10,14 @@ VO (EG) 561/2006, FPersV und ArbZG angezeigt.
 Die Oberfläche erscheint in den Firmenfarben (Navy `#242E45`, Rot `#9C1006`,
 Grün `#94C11C`) auf hellen Flächen.
 
-> Aktuelle Version: **1.5.0**
+> Aktuelle Version: **1.5.1**
 
 ## Funktionen
 
 - **Karte auslesen** über PC/SC-Kartenleser, inkl. Gen-2-Karten mit GNSS-Positionen
 - **`.ddd`-Download** erzeugen und alternativ vorhandene `.ddd`-Dateien öffnen
 - **Spesenzettel (PDF)** automatisch auf das gescannte Formular drucken
-  (Datum, Zeiten, Reiseweg, Fahrzeug, km, exakte Dauer — ohne Rundung)
+  (Datum, Zeiten in Ortszeit, Reiseweg, Fahrzeug(e), km, exakte Dauer — ohne Rundung)
 - **Tageszeilen je Kalendertag** bei gesetztem Heimatort; Nächte außerhalb des
   Wohnorts (ca. 8 km) werden um 00:00 geteilt
 - **Heimatort-Suche offline**: mitgelieferte Orts-/PLZ-Datenbank (GeoNames,
@@ -38,7 +38,7 @@ Grün `#94C11C`) auf hellen Flächen.
 Fertiges Setup starten:
 
 ```
-installer\Ausgabe\CardMaster-Setup-1.5.0.exe
+installer\Ausgabe\CardMaster-Setup-1.5.1.exe
 ```
 
 Keine Administratorrechte nötig. Die Installation enthält alles Erforderliche
@@ -85,7 +85,7 @@ oder `CardMaster LS starten.bat`. Kommandozeile:
    "C:\Users\USER\AppData\Local\Programs\Inno Setup 6\ISCC.exe" installer\cardmaster.iss
    ```
 4. Prüfsumme erzeugen:
-   `py installer\checksumme.py installer\Ausgabe\CardMaster-Setup-1.5.0.exe`
+   `py installer\checksumme.py installer\Ausgabe\CardMaster-Setup-1.5.1.exe`
 
 ## Projektstruktur
 
@@ -120,8 +120,8 @@ selbst prüfen bzw. mit dem Arbeitgeber abstimmen.
 - Tests: `py -m unittest discover -s tests -v`; die GitHub-Action führt
   zusätzlich `py_compile` für alle Module aus.
 - Release-Prüfsumme: `py installer\checksumme.py
-  installer\Ausgabe\CardMaster-Setup-1.5.0.exe` erzeugt die Datei
-  `CardMaster-Setup-1.5.0.exe.sha256` für den Download.
+  installer\Ausgabe\CardMaster-Setup-1.5.1.exe` erzeugt die Datei
+  `CardMaster-Setup-1.5.1.exe.sha256` für den Download.
 - Persönliche Fahrerkarten-Daten (`.DDD`), Caches (`ortscache.json`,
   `spesen_state.json`), das Laufzeitprotokoll (`cardmaster.log`) und
   Build-Artefakte sind per `.gitignore` ausgeschlossen.
