@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import math
+import os
 import platform
 import re
 import shutil
@@ -50,6 +51,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 import spesen_daten
+from version import VERSION
 
 # Laendercodes der Fahrerkarte (NationNumeric, 1 Byte) -> Kfz-Kuerzel.
 # Quelle: Tachographen-Spezifikation (Annex 1C, DD 2.101).
@@ -358,7 +360,6 @@ def diagnose_netz(timeout=8.0):
 # GitHub-Repository, in dem die Releases samt Setup liegen. Die Startseite
 # vergleicht diese Version mit dem neuesten Release und weist auf eine
 # neuere Fassung hin.
-VERSION = "1.5.1"
 GITHUB_REPO = "josgot245/cardmaster-ls"
 RELEASES_SEITE = "https://github.com/%s/releases" % GITHUB_REPO
 
@@ -369,22 +370,70 @@ RELEASES_SEITE = "https://github.com/%s/releases" % GITHUB_REPO
 # einstellungen.json gemerkt. Abrechnungsstand, Ortscache und
 # Einstellungen selbst bleiben immer im Datenordner.
 
+def _atomar_schreiben(pfad, text):
+    """Text atomar schreiben und die vorherige Fassung als .bak sichern.
+
+    Zuerst wird in eine .tmp-Datei geschrieben und diese auf den Datentraeger
+    gespuelt; erst danach ersetzt sie die bisherige Datei. Die vorherige
+    Fassung bleibt als .bak erhalten, sofern sie lesbares JSON war. Ein
+    Absturz oder Stromausfall mitten im Schreiben kann so keine halbe Datei
+    hinterlassen; _json_laden greift notfalls auf die .bak-Fassung zurueck.
+    """
+    pfad = Path(pfad)
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    temp = pfad.with_name(pfad.name + ".tmp")
+    try:
+        with open(temp, "w", encoding="utf-8", newline="") as datei:
+            datei.write(text)
+            datei.flush()
+            try:
+                os.fsync(datei.fileno())
+            except OSError:
+                pass
+        if pfad.exists():
+            try:
+                bisher = json.loads(pfad.read_text(encoding="utf-8"))
+                gueltig = isinstance(bisher, dict)
+            except (OSError, ValueError):
+                gueltig = False
+            if gueltig:
+                try:
+                    shutil.copy2(pfad, pfad.with_name(pfad.name + ".bak"))
+                except OSError:
+                    pass
+        os.replace(temp, pfad)
+    except Exception:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _json_laden(pfad):
+    """JSON laden; bei Defekt automatisch die .bak-Fassung versuchen."""
+    pfad = Path(pfad)
+    for kandidat in (pfad, pfad.with_name(pfad.name + ".bak")):
+        try:
+            daten = json.loads(kandidat.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(daten, dict):
+            return daten
+    return {}
+
+
 def lade_einstellungen():
     """Gespeicherte Einstellungen als dict (leer, wenn keine Datei)."""
-    try:
-        daten = json.loads(EINSTELLUNGEN_DATEI.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return daten if isinstance(daten, dict) else {}
+    return _json_laden(EINSTELLUNGEN_DATEI)
 
 
 def speichere_einstellungen(werte):
     """Einstellungen in den Datenordner schreiben."""
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        EINSTELLUNGEN_DATEI.write_text(
-            json.dumps(werte, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8")
+        _atomar_schreiben(
+            EINSTELLUNGEN_DATEI,
+            json.dumps(werte, ensure_ascii=False, indent=2) + "\n")
     except OSError as e:
         raise OSError("Einstellungen konnten nicht gespeichert werden: %s" % e)
 
@@ -431,6 +480,45 @@ def setze_ordner(schluessel, pfad):
         werte.pop(schluessel, None)
     speichere_einstellungen(werte)
     return ddd_ordner() if schluessel == "ddd_ordner" else pdf_ordner()
+
+
+def formular_offset():
+    """Kalibrierung des Formular-Overlays als (x, y) in Pixeln.
+
+    Positiv = nach rechts/unten. Wird in den Einstellungen gespeichert
+    (formular_offset) und beim Zeichnen auf das gescannte Formular addiert.
+    """
+    werte = lade_einstellungen().get("formular_offset")
+    if not isinstance(werte, dict):
+        return 0.0, 0.0
+    try:
+        x = float(werte.get("x", 0.0))
+        y = float(werte.get("y", 0.0))
+    except (TypeError, ValueError):
+        return 0.0, 0.0
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return 0.0, 0.0
+    return (max(-200.0, min(200.0, x)), max(-200.0, min(200.0, y)))
+
+
+def setze_formular_offset(x, y):
+    """Kalibrierung des Formular-Overlays speichern (0, 0 = Standard)."""
+    try:
+        x, y = float(x), float(y)
+    except (TypeError, ValueError):
+        raise ValueError("X- und Y-Offset müssen Zahlen sein.")
+    if not (math.isfinite(x) and math.isfinite(y)):
+        raise ValueError("X- und Y-Offset müssen endliche Zahlen sein.")
+    if not (-200.0 <= x <= 200.0 and -200.0 <= y <= 200.0):
+        raise ValueError("X- und Y-Offset müssen zwischen -200 und 200 "
+                         "Pixeln liegen.")
+    werte = lade_einstellungen()
+    if x == 0 and y == 0:
+        werte.pop("formular_offset", None)
+    else:
+        werte["formular_offset"] = {"x": x, "y": y}
+    speichere_einstellungen(werte)
+    return (0.0, 0.0) if (x == 0 and y == 0) else (x, y)
 
 
 # --------------------------------------------------------- Kartenleser
@@ -779,20 +867,14 @@ def _offline_reverse(lat, lon, max_km=25.0):
 
 
 def _lade_ortscache():
-    try:
-        daten = json.loads(ORTSCACHE_DATEI.read_text(encoding="utf-8"))
-        if isinstance(daten, dict):
-            return daten
-    except (OSError, json.JSONDecodeError, ValueError):
-        pass
-    return {}
+    return _json_laden(ORTSCACHE_DATEI)
 
 
 def _speichere_ortscache(cache):
     try:
-        ORTSCACHE_DATEI.write_text(
-            json.dumps(cache, indent=1, sort_keys=True, ensure_ascii=False),
-            encoding="utf-8")
+        _atomar_schreiben(
+            ORTSCACHE_DATEI,
+            json.dumps(cache, indent=1, sort_keys=True, ensure_ascii=False))
     except OSError:
         pass
 
@@ -1186,6 +1268,7 @@ def lade_ddd(pfad):
         "ereignisse": spesen_daten.read_events(pfad),
         "stoerungen": spesen_daten.read_faults(pfad),
         "fahrzeuge": sorted({f[0] for f in fahrzeuge if f[0]}),
+        "fahrzeugnutzungen": fahrzeuge,
     }
 
 
@@ -1275,8 +1358,48 @@ def _arbeitsfenster(wechsel, ende_max=None):
     return beginn, ende
 
 
+def _wechsel_utc(tag, wechsel):
+    """EF-0504-Minuten (UTC) in echte UTC-Zeitpunkte umrechnen."""
+    basis = datetime.combine(tag, dtime(0, 0), tzinfo=timezone.utc)
+    return [(basis + timedelta(minutes=minute), art)
+            for minute, art in wechsel]
+
+
+def _arbeitsfenster_utc(wechsel, ende_max=None):
+    """Wie _arbeitsfenster, aber mit echten Zeitpunkten (DST-sicher).
+
+    wechsel: Liste (datetime in UTC, Art), ende_max: optionaler UTC-Zeitpunkt.
+    Rueckgabe (beginn, ende) als UTC-Zeitpunkte oder None.
+    """
+    if not wechsel or len(wechsel) == 1:
+        return None
+    beginn = None
+    for zeit, art in wechsel:
+        if art != 0:
+            beginn = zeit
+            break
+    if beginn is None:
+        return None
+    j = len(wechsel) - 1
+    while j >= 0 and wechsel[j][1] == 0:
+        j -= 1
+    if j < 0:
+        return None
+    basis = wechsel[0][0].replace(hour=0, minute=0, second=0, microsecond=0)
+    tagesende = basis + timedelta(days=1)
+    if j == len(wechsel) - 1:
+        ende = tagesende
+    else:
+        ende = wechsel[j + 1][0]
+    if ende_max is not None and ende_max > beginn:
+        ende = min(ende, ende_max)
+    if ende <= beginn:
+        return None
+    return beginn, ende
+
+
 def _entnahme_zeiten(plaetze):
-    """Zeitpunkt der letzten Kartenentnahme je Kalendertag (Minute).
+    """Zeitpunkt der letzten Kartenentnahme je Kalendertag (Ortszeit).
 
     Die EF-0506-Records (Typ 1 = entnommen) belegen, wann die Karte aus
     dem Tachographen kam. Der letzte Aktivitätswechsel eines Tages ist
@@ -1287,9 +1410,9 @@ def _entnahme_zeiten(plaetze):
         if p.get("typ") != 1:
             continue
         lokal = p["zeit"].astimezone(spesen_daten.BERLIN)
-        minute = lokal.hour * 60 + lokal.minute
         tag = lokal.date()
-        zeiten[tag] = max(zeiten.get(tag, 0), minute)
+        if tag not in zeiten or lokal > zeiten[tag]:
+            zeiten[tag] = lokal
     return zeiten
 
 
@@ -1478,6 +1601,152 @@ def _fahrzeug_fuer_tag(tag, touren):
     return t.get("fahrzeug", "")
 
 
+def _sauberes_kennzeichen(text):
+    """Steuerzeichen aus einem Kennzeichen entfernen (nur fuer Anzeige)."""
+    return re.sub(r"[\x00-\x1f\x7f]+", "", str(text or "")).strip()
+
+
+def fahrzeug_abschnitte(tag, fahrzeuge):
+    """Nutzungsabschnitte der EF 0505 an einem Kalendertag (Ortszeit).
+
+    Liefert eine chronologische Liste von dicts mit:
+      beginn, ende (HH:MM, Tagesende als 24:00), fahrzeug, fin, km,
+      ganzer_zeitraum (True, wenn die Nutzung komplett an diesem Tag liegt),
+      start/ende (datetime mit Zeitzone).
+    Nutzungen, die ueber Mitternacht laufen, werden auf den Tag begrenzt.
+    """
+    if not fahrzeuge:
+        return []
+    tag_start = datetime.combine(tag, dtime(0, 0), tzinfo=spesen_daten.BERLIN)
+    tag_ende = datetime.combine(tag + timedelta(days=1), dtime(0, 0),
+                                tzinfo=spesen_daten.BERLIN)
+    abschnitte = []
+    for eintrag in fahrzeuge:
+        if len(eintrag) < 7:
+            continue
+        reg, _nation, odo_a, odo_b, first, last, fin = eintrag[:7]
+        reg = _sauberes_kennzeichen(reg)
+        if not reg:
+            continue
+        try:
+            von = first.astimezone(spesen_daten.BERLIN)
+            bis = last.astimezone(spesen_daten.BERLIN)
+        except (ValueError, OverflowError, AttributeError):
+            continue
+        if bis < von:
+            continue
+        if von.date() > tag or bis.date() < tag:
+            continue
+        beginn = max(von, tag_start)
+        ende = min(bis, tag_ende)
+        if ende <= beginn:
+            continue
+        ende_text = ("24:00" if ende == tag_ende
+                     else ende.strftime("%H:%M"))
+        abschnitte.append({
+            "beginn": beginn.strftime("%H:%M"),
+            "ende": ende_text,
+            "fahrzeug": reg,
+            "fin": (fin or "").strip(),
+            "km": max(0, int(odo_b) - int(odo_a)),
+            "ganzer_zeitraum": von.date() == tag and bis.date() == tag,
+            "start": beginn,
+            "ende_zeit": ende,
+            "start_utc": beginn.astimezone(timezone.utc),
+            "ende_utc": ende.astimezone(timezone.utc),
+        })
+    abschnitte.sort(key=lambda a: (a["start"], a["fahrzeug"]))
+    for a in abschnitte:
+        a["dauer"] = dauer_exakt(a["start_utc"], a["ende_utc"])
+    return abschnitte
+
+
+def tages_detail(info, tag, zeile=None, fahrzeuge=None):
+    """Tagesdetail mit den einzelnen Fahrzeugabschnitten (EF 0505).
+
+    Liefert ein dict mit tag, zeile (Tageszeile, falls uebergeben), km,
+    fahrzeug, abschnitte (Liste aus fahrzeug_abschnitte) und
+    km_abschnitte (Summe der Tagesabschnitte).
+    """
+    if fahrzeuge is None:
+        fahrzeuge = info.get("fahrzeugnutzungen")
+    if fahrzeuge is None:
+        try:
+            fahrzeuge = spesen_daten.read_vehicles(info["pfad"])
+        except Exception:
+            fahrzeuge = []
+    abschnitte = fahrzeug_abschnitte(tag, fahrzeuge)
+    z = zeile or {}
+    km = z.get("km")
+    if km is None:
+        km = sum(a["km"] for a in abschnitte if a.get("ganzer_zeitraum"))
+    return {
+        "tag": tag,
+        "zeile": z,
+        "beginn": z.get("beginn", ""),
+        "ende": z.get("ende", ""),
+        "dauer": z.get("dauer", ""),
+        "km": int(km or 0),
+        "fahrzeug": z.get("fahrzeug", "")
+                    or "/".join(sorted({a["fahrzeug"] for a in abschnitte})),
+        "abschnitte": abschnitte,
+        "km_abschnitte": sum(a["km"] for a in abschnitte),
+        "mehrere_fahrzeuge": len({a["fahrzeug"] for a in abschnitte}) > 1,
+    }
+
+
+def tagesnachweis_text(info, tag, zeile=None, fahrzeuge=None):
+    """Tagesnachweis als Text (für Anzeige und optionale Textdatei)."""
+    detail = tages_detail(info, tag, zeile=zeile, fahrzeuge=fahrzeuge)
+    z = detail["zeile"] or {}
+    zeilen = [
+        "Tagesnachweis %s" % _fmt(tag),
+        "Fahrer: %s   Karte: %s" % (info.get("name", ""),
+                                    info.get("kartennummer", "")),
+        "",
+    ]
+    if detail["beginn"] or detail["ende"]:
+        zeilen.append("Tag: %s – %s  (Dauer %s), %d km, Fahrzeug: %s"
+                      % (detail["beginn"] or "?", detail["ende"] or "?",
+                         detail["dauer"] or "?", detail["km"],
+                         detail["fahrzeug"] or "—"))
+    else:
+        zeilen.append("Tag: %d km, Fahrzeug: %s"
+                      % (detail["km"], detail["fahrzeug"] or "—"))
+    if z.get("nur_weg"):
+        ort = (z.get("heimat_ort") or "").strip()
+        zwischen = ortstext(z, "start")
+        if ort and zwischen and zwischen != ort:
+            zeilen.append("Reiseweg: %s – %s – %s" % (ort, zwischen, ort))
+        elif ort:
+            zeilen.append("Reiseweg: %s" % ort)
+    elif z:
+        start, ziel = ortstext(z, "start"), ortstext(z, "ziel")
+        if start or ziel:
+            zeilen.append("Reiseweg: %s – %s" % (start or "?", ziel or "?"))
+    zeilen.append("")
+    if detail["abschnitte"]:
+        zeilen.append("Fahrzeugabschnitte laut Karte (EF 0505):")
+        zeilen.append("  von       bis       Dauer   Fahrzeug"
+                      "            FIN                km")
+        for a in detail["abschnitte"]:
+            hinweis = ""
+            if not a.get("ganzer_zeitraum"):
+                hinweis = "  (Nutzung erstreckt sich über mehrere Tage)"
+            zeilen.append("  %-9s %-9s %-7s %-19s %-18s %4d km%s"
+                          % (a["beginn"], a["ende"], a["dauer"],
+                             a["fahrzeug"], a["fin"] or "—", a["km"],
+                             hinweis))
+        zeilen.append("  Summe der Abschnitte: %d km" % detail["km_abschnitte"])
+        if detail["mehrere_fahrzeuge"]:
+            zeilen.append("  Hinweis: An diesem Tag wurden mehrere Fahrzeuge "
+                          "genutzt.")
+    else:
+        zeilen.append("Für diesen Tag sind keine Fahrzeugnutzungen (EF 0505) "
+                      "gespeichert.")
+    return "\n".join(zeilen)
+
+
 def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
                        heimat_text=None, nacht_im_lkw=None,
                        nacht_sammeln=None):
@@ -1549,25 +1818,30 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
 
     tage = []
     for d in tag_daten:
-        # EF 0504 speichert Minuten in UTC; das Formular zeigt Ortszeit.
-        versatz = _lokal_versatz_minuten(d["tag"])
-        wechsel_lokal = [(minute + versatz, art)
-                         for minute, art in d["wechsel"]]
-        fenster = _arbeitsfenster(wechsel_lokal, entnahme.get(d["tag"]))
+        # EF 0504 speichert Minuten in UTC. Jeden Wechsel als echten
+        # Zeitpunkt umrechnen, damit auch die Zeitumstellung stimmt.
+        wechsel_utc = _wechsel_utc(d["tag"], d["wechsel"])
+        ende_max = entnahme.get(d["tag"])
+        ende_max_utc = (ende_max.astimezone(timezone.utc)
+                        if ende_max is not None else None)
+        fenster = _arbeitsfenster_utc(wechsel_utc, ende_max_utc)
         if not fenster:
             continue
         hat_fahrt = any(art == ART_FAHRT for _minute, art in d["wechsel"])
         if not (hat_fahrt or d["km"] > 0 or len(d["wechsel"]) >= 3):
             continue          # reiner Fülltag ohne echte Anwesenheit
-        beginn, ende = fenster
-        basis = datetime.combine(d["tag"], dtime(0, 0))
+        beginn_utc, ende_utc = fenster
+        beginn = beginn_utc.astimezone(spesen_daten.BERLIN).replace(tzinfo=None)
+        ende = ende_utc.astimezone(spesen_daten.BERLIN).replace(tzinfo=None)
         tage.append({
             "tag": d["tag"],
             "km": d["km"],
-            "real_start": basis + timedelta(minutes=beginn),
-            "real_ende": basis + timedelta(minutes=ende),
-            "start": basis + timedelta(minutes=beginn),
-            "ende": basis + timedelta(minutes=ende),
+            "real_start": beginn,
+            "real_ende": ende,
+            "start": beginn,
+            "ende": ende,
+            "start_utc": beginn_utc,
+            "end_utc": ende_utc,
         })
 
     # Nachtschichten: 00:00-Schnitt, wenn die Nacht nicht zuhause war.
@@ -1603,9 +1877,15 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
                     "lat": befund.get("lat"), "lon": befund.get("lon"),
                     "art": befund.get("art")})
         if teilen:
-            vor["ende"] = datetime.combine(
-                vor["tag"] + timedelta(days=1), dtime(0, 0))
-            akt["start"] = datetime.combine(akt["tag"], dtime(0, 0))
+            mitternacht_vor = datetime.combine(
+                vor["tag"] + timedelta(days=1), dtime(0, 0),
+                tzinfo=spesen_daten.BERLIN)
+            vor["ende"] = mitternacht_vor.replace(tzinfo=None)
+            vor["end_utc"] = mitternacht_vor.astimezone(timezone.utc)
+            mitternacht_akt = datetime.combine(
+                akt["tag"], dtime(0, 0), tzinfo=spesen_daten.BERLIN)
+            akt["start"] = mitternacht_akt.replace(tzinfo=None)
+            akt["start_utc"] = mitternacht_akt.astimezone(timezone.utc)
 
     touren = info.get("touren", [])
     heim_name = (heimat_text or "").strip()
@@ -1624,7 +1904,7 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
             "tag": d["tag"],
             "beginn": d["start"].strftime("%H:%M"),
             "ende": d["ende"].strftime("%H:%M"),
-            "dauer": dauer_exakt(d["start"], d["ende"]),
+            "dauer": dauer_exakt(d["start_utc"], d["end_utc"]),
             "km": d["km"],
             "fahrzeug": _fahrzeug_fuer_tag(d["tag"], touren),
             "laender": laender_fuer_zeitraum(
@@ -1637,6 +1917,8 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
             "heimat_ort": heim_name or None,
             "start_ort": None,
             "end_ort": None,
+            "start_utc": d["start_utc"],
+            "end_utc": d["end_utc"],
         })
     return _wochenend_luecken(zeilen)
 
@@ -1681,22 +1963,272 @@ def _ort_aus_schicht(positionen, tag, p_start):
     return max(kandidaten, key=abstand)
 
 
+# ------------------------------------------------------------------ Plausibilitaet
+
+def _parse_uhrzeit(text):
+    """'HH:MM' (auch '24:00') in Minuten seit 00:00 oder None."""
+    treffer = re.fullmatch(r"(\d{1,2}):(\d{2})", str(text or "").strip())
+    if not treffer:
+        return None
+    stunde, minute = int(treffer.group(1)), int(treffer.group(2))
+    if minute > 59 or stunde > 24 or (stunde == 24 and minute != 0):
+        return None
+    return stunde * 60 + minute
+
+
+def _parse_dauer(text):
+    """Dauer 'h:mm' (auch > 24 Stunden) in Minuten oder None."""
+    treffer = re.fullmatch(r"(\d+):([0-5]\d)", str(text or "").strip())
+    if not treffer:
+        return None
+    return int(treffer.group(1)) * 60 + int(treffer.group(2))
+
+
+def pruefe_plausibilitaet(info, zeilen=None, fahrzeugnutzungen=None):
+    """Automatische Plausibilitaetspruefung vor dem PDF-Export.
+
+    Geprueft werden:
+      * Tages-km (EF 0504) gegen die Summe der Fahrzeugnutzungen (EF 0505)
+      * Tage mit mehreren Fahrzeugen (Hinweis)
+      * Odometer-Rueckschritte/-Spruenge und ueberlappende Nutzungszeiten
+      * Beginn/Ende gegen die eingetragene Dauer der Tabellenzeilen
+
+    Rueckgabe: Liste von dicts mit stufe ('warnung'/'hinweis'), code, tag
+    (date oder None) und text (deutsche Meldung).
+    """
+    from collections import defaultdict
+    befunde = []
+
+    def melde(stufe, code, text, tag=None):
+        befunde.append({"stufe": stufe, "code": code,
+                        "tag": tag, "text": text})
+
+    aktivitaet = info.get("aktivitaet")
+    if aktivitaet is None:
+        try:
+            aktivitaet = spesen_daten.read_activity(info["pfad"])
+        except Exception:
+            aktivitaet = []
+    tag_daten = {d["tag"]: d for d in aktivitaet if d.get("tag")}
+
+    if fahrzeugnutzungen is None:
+        fahrzeugnutzungen = info.get("fahrzeugnutzungen")
+    if fahrzeugnutzungen is None:
+        try:
+            fahrzeugnutzungen = spesen_daten.read_vehicles(info["pfad"])
+        except Exception:
+            fahrzeugnutzungen = []
+
+    nutzungen = []
+    for eintrag in fahrzeugnutzungen or []:
+        if len(eintrag) < 7:
+            continue
+        reg = _sauberes_kennzeichen(eintrag[0])
+        if not reg:
+            continue
+        odo_a = int(eintrag[2] or 0)
+        odo_b = int(eintrag[3] or 0)
+        first, last = eintrag[4], eintrag[5]
+        nutzungen.append((reg, odo_a, odo_b, first, last, eintrag[6] or ""))
+
+    def _datum(zeit):
+        try:
+            return zeit.astimezone(spesen_daten.BERLIN).date()
+        except (AttributeError, ValueError, OverflowError):
+            return None
+
+    # Odometer und Nutzungszeitraeume je Fahrzeug
+    je_fahrzeug = defaultdict(list)
+    km_pro_tag = defaultdict(int)
+    fahrzeuge_pro_tag = defaultdict(set)
+    mehrtages_tage = set()
+    mehrtages_anzahl = 0
+    for reg, odo_a, odo_b, first, last, _fin in nutzungen:
+        tag_a, tag_b = _datum(first), _datum(last)
+        if odo_b < odo_a:
+            melde("warnung", "odometer_rueckwaerts",
+                  "Fahrzeug %s: Odometer-Endstand %d liegt unter dem "
+                  "Anfangsstand %d." % (reg, odo_b, odo_a), tag_a)
+        if last < first:
+            melde("warnung", "nutzungszeitraum",
+                  "Fahrzeug %s: Nutzungszeitraum endet vor dem Beginn "
+                  "(angezeigt als %s bis %s)."
+                  % (reg, _fmt(tag_a) if tag_a else "?",
+                     _fmt(tag_b) if tag_b else "?"), tag_a)
+        elif tag_a is not None and tag_b is not None:
+            if tag_a == tag_b:
+                km_pro_tag[tag_a] += max(0, odo_b - odo_a)
+                fahrzeuge_pro_tag[tag_a].add(reg)
+            else:
+                mehrtages_anzahl += 1
+                d = tag_a
+                while d <= tag_b:
+                    mehrtages_tage.add(d)
+                    d += timedelta(days=1)
+        je_fahrzeug[reg].append((first, last, odo_a, odo_b))
+
+    for reg, eintraege in sorted(je_fahrzeug.items()):
+        eintraege.sort(key=lambda e: e[0])
+        vorher = None
+        for first, last, odo_a, odo_b in eintraege:
+            if vorher is not None:
+                p_first, p_last, p_a, p_b = vorher
+                tag = _datum(first)
+                if first < p_last:
+                    melde("warnung", "nutzung_ueberlappung",
+                          "Fahrzeug %s: Nutzungszeitraeume ueberlappen sich "
+                          "(vorher bis %s, jetzt ab %s)."
+                          % (reg, p_last.astimezone(spesen_daten.BERLIN)
+                             .strftime("%d.%m.%Y %H:%M"),
+                             first.astimezone(spesen_daten.BERLIN)
+                             .strftime("%d.%m.%Y %H:%M")), tag)
+                elif odo_a < p_b:
+                    melde("warnung", "odometer_sprung",
+                          "Fahrzeug %s: Odometer springt zwischen zwei "
+                          "Nutzungen zurueck (%d -> %d)."
+                          % (reg, p_b, odo_a), tag)
+            if last >= first:
+                vorher = (first, last, odo_a, odo_b)
+
+    # Tage mit mehreren Fahrzeugen
+    for tag, regs in sorted(fahrzeuge_pro_tag.items()):
+        if len(regs) > 1:
+            melde("hinweis", "mehrfahrzeug",
+                  "Mehrere Fahrzeuge an einem Tag: %s."
+                  % "/".join(sorted(regs)), tag)
+    if mehrtages_anzahl:
+        melde("hinweis", "mehrtagesnutzung",
+              "%d Fahrzeugnutzung(en) erstrecken sich ueber mehrere Tage; "
+              "die Tages-km werden fuer diese Tage nicht automatisch "
+              "abgeglichen." % mehrtages_anzahl)
+
+    # Tages-km EF 0504 gegen EF 0505
+    if tag_daten and not nutzungen:
+        if any(d.get("km", 0) > 0 for d in tag_daten.values()):
+            melde("warnung", "keine_fahrzeugnutzungen",
+                  "Die Karte enthaelt keine Fahrzeugnutzungen (EF 0505); "
+                  "die Tages-km koennen nicht abgeglichen werden.")
+    elif tag_daten:
+        alle_tage = sorted(set(tag_daten) | set(km_pro_tag))
+        for tag in alle_tage:
+            if tag in mehrtages_tage:
+                continue
+            d_km = int(tag_daten.get(tag, {}).get("km", 0) or 0)
+            f_km = int(km_pro_tag.get(tag, 0) or 0)
+            if d_km != f_km:
+                melde("warnung", "km_abweichung",
+                      "Tages-km weichen ab: Fahrerkarte (EF 0504) %d km, "
+                      "Fahrzeuge (EF 0505) %d km." % (d_km, f_km), tag)
+
+    # Beginn/Ende gegen Dauer der Tabellenzeilen
+    for z in zeilen or []:
+        if z.get("leer"):
+            continue
+        tag = z.get("tag")
+        beginn = _parse_uhrzeit(z.get("beginn"))
+        ende = _parse_uhrzeit(z.get("ende"))
+        dauer = _parse_dauer(z.get("dauer"))
+        if beginn is None or ende is None or dauer is None:
+            melde("warnung", "zeitangabe",
+                  "Ungueltige Zeit- oder Dauerangabe (%s–%s, %s)."
+                  % (z.get("beginn", "?"), z.get("ende", "?"),
+                     z.get("dauer", "?")), tag)
+            try:
+                if int(z.get("km", 0)) < 0:
+                    melde("warnung", "km_negativ",
+                          "Negative Kilometerzahl in der Tabellenzeile.", tag)
+            except (TypeError, ValueError):
+                melde("warnung", "km_ungueltig",
+                      "Ungueltige Kilometerzahl in der Tabellenzeile.", tag)
+            continue
+        erwartet = None
+        exakt = False
+        start_dt = z.get("start_utc")
+        end_dt = z.get("end_utc")
+        if not (isinstance(start_dt, datetime)
+                and isinstance(end_dt, datetime)):
+            start_dt = z.get("start") if isinstance(z.get("start"), datetime) else None
+            end_dt = z.get("end") if isinstance(z.get("end"), datetime) else None
+        if isinstance(start_dt, datetime) and isinstance(end_dt, datetime):
+            try:
+                erwartet = int((end_dt - start_dt).total_seconds() // 60)
+                exakt = True
+            except TypeError:
+                erwartet = None
+        if erwartet is None:
+            if ende == beginn:
+                erwartet = 24 * 60 if dauer >= 24 * 60 else 0
+            elif (isinstance(tag, date) and not isinstance(tag, datetime)):
+                # Ortszeit in Europe/Berlin beruecksichtigt die
+                # Sommer-/Winterzeit (z. B. 22:00 Sommerzeit bis 06:00
+                # Winterzeit = 9:00 echte Stunden).
+                ende_tag = (tag + timedelta(days=1)
+                            if ende < beginn else tag)
+                try:
+                    start_l = datetime.combine(
+                        tag, dtime(beginn // 60, beginn % 60),
+                        tzinfo=spesen_daten.BERLIN)
+                    end_l = datetime.combine(
+                        ende_tag, dtime(ende // 60, ende % 60),
+                        tzinfo=spesen_daten.BERLIN)
+                    erwartet = int(
+                        (end_l.astimezone(timezone.utc)
+                         - start_l.astimezone(timezone.utc))
+                        .total_seconds() // 60)
+                except (ValueError, OverflowError):
+                    erwartet = (24 * 60 - beginn + ende
+                                if ende < beginn else ende - beginn)
+            elif ende < beginn:
+                erwartet = 24 * 60 - beginn + ende
+            else:
+                erwartet = ende - beginn
+        if abs(erwartet - dauer) > (0 if exakt else 1):
+            melde("warnung", "dauer_abweichung",
+                  "Dauer passt nicht zu Beginn/Ende: %s–%s ergibt %d:%02d, "
+                  "eingetragen ist %s."
+                  % (z.get("beginn"), z.get("ende"),
+                     erwartet // 60, erwartet % 60, z.get("dauer")), tag)
+        try:
+            if int(z.get("km", 0)) < 0:
+                melde("warnung", "km_negativ",
+                      "Negative Kilometerzahl in der Tabellenzeile.", tag)
+        except (TypeError, ValueError):
+            melde("warnung", "km_ungueltig",
+                  "Ungueltige Kilometerzahl in der Tabellenzeile.", tag)
+
+    # Wichtige Warnungen zuerst, dann Hinweise.
+    befunde.sort(key=lambda b: 0 if b["stufe"] == "warnung" else 1)
+    if len(befunde) > 80:
+        rest = len(befunde) - 80
+        befunde = befunde[:80]
+        befunde.append({"stufe": "hinweis", "code": "weitere", "tag": None,
+                        "text": "... %d weitere Hinweise." % rest})
+    return befunde
+
+
+def plausibilitaet_text(befunde):
+    """Befunde als mehrzeiligen Text fuer Protokoll und Dialog."""
+    zeilen = []
+    for b in befunde:
+        stufe = "Warnung" if b.get("stufe") == "warnung" else "Hinweis"
+        tag = (" %s" % _fmt(b["tag"])) if b.get("tag") else ""
+        zeilen.append("%s%s: %s" % (stufe, tag, b.get("text", "")))
+    return "\n".join(zeilen)
+
+
 # ------------------------------------------------------------------ Abrechnungsstand
 
 def load_state():
-    if STATE_DATEI.exists():
-        try:
-            st = json.loads(STATE_DATEI.read_text(encoding="utf-8"))
-            if isinstance(st, dict) and isinstance(st.get("karten"), dict):
-                return st
-        except (json.JSONDecodeError, OSError):
-            pass
+    st = _json_laden(STATE_DATEI)
+    if isinstance(st.get("karten"), dict):
+        return st
     return {"karten": {}}
 
 
 def save_state(st):
-    STATE_DATEI.write_text(
-        json.dumps(st, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomar_schreiben(
+        STATE_DATEI,
+        json.dumps(st, indent=2, ensure_ascii=False))
 
 
 def kartenstand(st, kartennummer):
@@ -1729,10 +2261,11 @@ def speichere_kartenwert(kartennummer, schluessel, wert):
 # ------------------------------------------------------------------ PDF-Erzeugung
 
 def _text(c, x_px, baseline_px, text, size=FONT_KLEIN, align="left",
-          max_px=None):
+          max_px=None, offset=(0.0, 0.0), farbe=None):
     """Text zeichnen. Bei max_px wird die Schriftgroesse soweit verkleinert,
     dass der Text in die angegebene Breite (Pixel) passt; reicht das nicht,
-    wird der Text gekuerzt."""
+    wird der Text gekuerzt. offset=(dx, dy) verschiebt das Overlay
+    (Formular-Kalibrierung, in Pixeln)."""
     if max_px and text:
         while size > 4.5 and stringWidth(text, FONT, size) * PX > max_px:
             size -= 0.25
@@ -1741,8 +2274,12 @@ def _text(c, x_px, baseline_px, text, size=FONT_KLEIN, align="left",
                 text = text[:-1]
             text += "…"
     c.setFont(FONT, size)
-    x = x_px / PX
-    y = PAGE_H - baseline_px / PX
+    if farbe:
+        c.setFillColorRGB(*farbe)
+    else:
+        c.setFillColorRGB(0, 0, 0)
+    x = (x_px + offset[0]) / PX
+    y = PAGE_H - (baseline_px + offset[1]) / PX
     if align == "center":
         c.drawCentredString(x, y, text)
     elif align == "right":
@@ -1797,16 +2334,22 @@ def _weg_zeile(t):
     return weg
 
 
-def _overlay_seite(c, zeilen, von_s, bis_s, name, abteilung, personal_nr):
+def _overlay_seite(c, zeilen, von_s, bis_s, name, abteilung, personal_nr,
+                   offset=(0.0, 0.0), korrektur_text=None):
     """Eine Formularseite (Kopf + bis zu 26 Tabellenzeilen) befuellen."""
     if personal_nr:
-        _text(c, 795, 95, personal_nr, FONT_GROSS)     # Nr.
-    _text(c, 995, 96, von_s, FONT_GROSS)               # vom
-    _text(c, 1230, 97, bis_s, FONT_GROSS)               # bis
+        _text(c, 795, 95, personal_nr, FONT_GROSS,
+              offset=offset)                             # Nr.
+    _text(c, 995, 96, von_s, FONT_GROSS, offset=offset)  # vom
+    _text(c, 1230, 97, bis_s, FONT_GROSS, offset=offset) # bis
     if name:
-        _text(c, 188, 156, name, FONT_GROSS)           # Name
+        _text(c, 188, 156, name, FONT_GROSS, offset=offset)  # Name
     if abteilung:
-        _text(c, 1052, 159, abteilung, FONT_GROSS)     # Abteilung
+        _text(c, 1052, 159, abteilung, FONT_GROSS,
+              offset=offset)                             # Abteilung
+    if korrektur_text:
+        _text(c, 188, 198, korrektur_text, FONT_GROSS, offset=offset,
+              farbe=(0.72, 0.11, 0.13))                  # Korrekturhinweis
 
     for i, t in enumerate(zeilen):
         if t.get("leer"):
@@ -1817,36 +2360,46 @@ def _overlay_seite(c, zeilen, von_s, bis_s, name, abteilung, personal_nr):
         hoehe = 1.05 * FONT_KLEIN
 
         _text(c, X_DATUM_C, mid + hoehe, t["tag"].strftime("%d.%m."),
-              align="center")
-        _text(c, X_UHR_C, (top + mid) / 2 + hoehe, t["beginn"], align="center")
-        _text(c, X_UHR_C, (mid + bottom) / 2 + hoehe, t["ende"], align="center")
-        _text(c, X_ANLASS, (top + mid) / 2 + hoehe, dienstfahrt_text(t))
+              align="center", offset=offset)
+        _text(c, X_UHR_C, (top + mid) / 2 + hoehe, t["beginn"],
+              align="center", offset=offset)
+        _text(c, X_UHR_C, (mid + bottom) / 2 + hoehe, t["ende"],
+              align="center", offset=offset)
+        _text(c, X_ANLASS, (top + mid) / 2 + hoehe, dienstfahrt_text(t),
+              offset=offset)
         _text(c, X_ANLASS, (mid + bottom) / 2 + hoehe, _weg_zeile(t),
-              max_px=MAX_ANLASS_BREITE)
-        _text(c, X_STD_R, mid + hoehe, t["dauer"], align="right")
+              max_px=MAX_ANLASS_BREITE, offset=offset)
+        _text(c, X_STD_R, mid + hoehe, t["dauer"], align="right",
+              offset=offset)
 
 
-def _overlay_puffer(zeilen, von, bis, name, abteilung, personal_nr):
+def _overlay_puffer(zeilen, von, bis, name, abteilung, personal_nr,
+                    offset=None, korrektur_text=None):
+    if offset is None:
+        offset = formular_offset()
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=(PAGE_W, PAGE_H))
     von_s, bis_s = _fmt(von), _fmt(bis)
     for i in range(0, len(zeilen), ZEILEN_PRO_BLATT):
         teil = zeilen[i:i + ZEILEN_PRO_BLATT]
-        _overlay_seite(c, teil, von_s, bis_s, name, abteilung, personal_nr)
+        _overlay_seite(c, teil, von_s, bis_s, name, abteilung, personal_nr,
+                       offset=offset, korrektur_text=korrektur_text)
         c.showPage()
     c.save()
     buf.seek(0)
     return buf
 
 
-def _schreibe_blatt(pfad, zeilen, von, bis, name, abteilung, personal_nr):
+def _schreibe_blatt(pfad, zeilen, von, bis, name, abteilung, personal_nr,
+                    korrektur_text=None):
     if not FORMULAR.is_file():
         raise FileNotFoundError(
             "Das Blanko-Formular Spesen.pdf wurde nicht gefunden "
             "(erwartet unter %s). Die Installation ist unvollständig."
             % FORMULAR)
-    overlay = PdfReader(_overlay_puffer(zeilen, von, bis, name,
-                                        abteilung, personal_nr))
+    overlay = PdfReader(_overlay_puffer(
+        zeilen, von, bis, name, abteilung, personal_nr,
+        korrektur_text=korrektur_text))
     writer = PdfWriter()
     for i in range(len(overlay.pages)):
         writer.append(str(FORMULAR), pages=(0, 1))
@@ -1855,11 +2408,13 @@ def _schreibe_blatt(pfad, zeilen, von, bis, name, abteilung, personal_nr):
         writer.write(f)
 
 
-def _neuer_pfad(nachname, von, bis):
+def _neuer_pfad(nachname, von, bis, zusatz=None):
     sicher = re.sub(r"[^A-Za-z0-9_-]+", "_", (nachname or "Fahrer").strip())
     sicher = sicher.strip("_") or "Fahrer"
     basis = "Reisekostenabrechnung_%s_%s_bis_%s" % (
         sicher, von.isoformat(), bis.isoformat())
+    if zusatz:
+        basis += "_" + re.sub(r"[^A-Za-z0-9_-]+", "_", zusatz.strip())
     ordner = pdf_ordner()
     pfad = ordner / (basis + ".pdf")
     n = 2
@@ -1869,9 +2424,167 @@ def _neuer_pfad(nachname, von, bis):
     return pfad
 
 
+def _blatt_details(gruppe):
+    """Tabellenzeilen eines Blattes kompakt fuer den Abrechnungsstand."""
+    details = []
+    for z in gruppe:
+        if z.get("leer"):
+            continue
+        tag = z.get("tag")
+        details.append({
+            "tag": tag.isoformat() if hasattr(tag, "isoformat") else str(tag),
+            "beginn": z.get("beginn", "") or "",
+            "ende": z.get("ende", "") or "",
+            "dauer": z.get("dauer", "") or "",
+            "km": int(z.get("km", 0) or 0),
+            "fahrzeug": z.get("fahrzeug", "") or "",
+            "weg": _weg_zeile(z) if z.get("tag") else "",
+        })
+    return details
+
+
+def lese_blatt_pdf(pfad, von=None, bis=None):
+    """Tabellenzeilen aus einem mit CardMaster LS erzeugten PDF lesen.
+
+    Dient als Rueckfall fuer aeltere Blätter, die noch ohne gespeicherte
+    Zeilendetails im Abrechnungsstand stehen. Rueckgabe: Liste von dicts
+    (tag, beginn, ende, dauer, km, fahrzeug, weg).
+    """
+    try:
+        reader = PdfReader(str(pfad))
+        text = "\n".join((seite.extract_text() or "") for seite in reader.pages)
+    except Exception:
+        return []
+    zeilen = [z.strip() for z in text.splitlines()]
+    details = []
+    uhr = re.compile(r"^\d{1,2}:\d{2}$")
+    datum = re.compile(r"^(\d{2})\.(\d{2})\.$")
+    dauer = re.compile(r"^\d+:[0-5]\d$")
+    i = 0
+    while i + 5 < len(zeilen):
+        m = datum.match(zeilen[i])
+        if not m:
+            i += 1
+            continue
+        tag_text, beginn, ende = zeilen[i], zeilen[i + 1], zeilen[i + 2]
+        if not (uhr.match(beginn) and uhr.match(ende)
+                and zeilen[i + 3].startswith("Dienstfahrt")):
+            i += 1
+            continue
+        weg = zeilen[i + 4]
+        dauer_text = zeilen[i + 5]
+        if not dauer.match(dauer_text):
+            i += 1
+            continue
+        tag = None
+        if von is not None and bis is not None:
+            monat, tageszahl = int(m.group(2)), int(m.group(1))
+            for jahr in (von.year, bis.year, von.year + 1):
+                try:
+                    kandidat = date(jahr, monat, tageszahl)
+                except ValueError:
+                    continue
+                if von <= kandidat <= bis:
+                    tag = kandidat
+                    break
+        km_treffer = re.search(r"([\d.]+)\s*km\s*$", weg)
+        km = 0
+        if km_treffer:
+            try:
+                km = int(km_treffer.group(1).replace(".", ""))
+            except ValueError:
+                km = 0
+        fahrzeug = ""
+        teile = [t.strip() for t in weg.split(",")]
+        if len(teile) >= 3:
+            fahrzeug = teile[-2]
+            if fahrzeug.startswith("Fzg. "):
+                fahrzeug = fahrzeug[5:].strip()
+        details.append({
+            "tag": tag.isoformat() if tag else None,
+            "beginn": beginn,
+            "ende": ende,
+            "dauer": dauer_text,
+            "km": km,
+            "fahrzeug": fahrzeug,
+            "weg": weg,
+        })
+        i += 6
+    details.sort(key=lambda d: d.get("tag") or "")
+    return details
+
+
+def blatt_details(ks, von, bis):
+    """Zeilen des bisherigen Blattes fuer einen Abrechnungszeitraum.
+
+    Bevorzugt die im Abrechnungsstand gespeicherten Details, sonst werden
+    sie aus dem bisherigen PDF gelesen. Rueckgabe: dict mit details, datei,
+    erstellt, quelle oder None.
+    """
+    eintraege = [b for b in (ks or {}).get("blaetter", [])
+                 if b.get("von") == von.isoformat()
+                 and b.get("bis") == bis.isoformat()]
+    if not eintraege:
+        return None
+    for b in reversed(eintraege):
+        if isinstance(b.get("details"), list) and b["details"]:
+            return {"details": list(b["details"]),
+                    "datei": b.get("datei", ""),
+                    "erstellt": b.get("erstellt", ""),
+                    "quelle": "Abrechnungsstand"}
+    for b in reversed(eintraege):
+        datei = b.get("datei") or ""
+        if not datei:
+            continue
+        pfad = pdf_ordner() / datei
+        if pfad.is_file():
+            details = lese_blatt_pdf(pfad, von, bis)
+            if details:
+                return {"details": details, "datei": datei,
+                        "erstellt": b.get("erstellt", ""),
+                        "quelle": "PDF gelesen"}
+    return None
+
+
+def vergleiche_blatt(alt_details, neu_details):
+    """Bisherige und neu berechnete Blattzeilen gegenueberstellen."""
+    alt_map = {d.get("tag"): d for d in (alt_details or []) if d.get("tag")}
+    neu_map = {d.get("tag"): d for d in (neu_details or []) if d.get("tag")}
+    eintraege = []
+    # Der Reiseweg-Text hängt von der (ggf. noch laufenden) Ortsnamen-
+    # Auflösung ab; verglichen werden die harten Werte der Zeile.
+    felder = ("beginn", "ende", "dauer", "km", "fahrzeug")
+    for tag in sorted(set(alt_map) | set(neu_map)):
+        alt = alt_map.get(tag)
+        neu = neu_map.get(tag)
+        if alt is None:
+            eintraege.append({"tag": tag, "art": "neu", "alt": None,
+                              "neu": neu, "felder": list(felder)})
+        elif neu is None:
+            eintraege.append({"tag": tag, "art": "entfernt", "alt": alt,
+                              "neu": None, "felder": list(felder)})
+        else:
+            geaendert = [f for f in felder if alt.get(f) != neu.get(f)]
+            if geaendert:
+                eintraege.append({"tag": tag, "art": "geaendert", "alt": alt,
+                                  "neu": neu, "felder": geaendert})
+    details_alt = [d for d in (alt_details or []) if d.get("tag")]
+    details_neu = [d for d in (neu_details or []) if d.get("tag")]
+    return {
+        "eintraege": eintraege,
+        "geaendert": sum(1 for e in eintraege if e["art"] == "geaendert"),
+        "neu": sum(1 for e in eintraege if e["art"] == "neu"),
+        "entfernt": sum(1 for e in eintraege if e["art"] == "entfernt"),
+        "gleich": len(set(alt_map) & set(neu_map)) - sum(
+            1 for e in eintraege if e["art"] == "geaendert"),
+        "km_alt": sum(int(d.get("km", 0) or 0) for d in details_alt),
+        "km_neu": sum(int(d.get("km", 0) or 0) for d in details_neu),
+    }
+
+
 def erstelle_spesenzettel(info, name, abteilung, personal_nr,
                           force=False, log=print, heimat=None, zeitraum=None,
-                          nacht_im_lkw=None):
+                          nacht_im_lkw=None, korrektur=False):
     """Spesenzettel fuer alle noch offenen Einträge dieser Karte erstellen.
 
     Ist ein Heimatort (Wohnort des Fahrers, z. B. Bexhövede) angegeben,
@@ -1888,9 +2601,17 @@ def erstelle_spesenzettel(info, name, abteilung, personal_nr,
     {(vortag, folgetag): True/False} — welche Nächte im Lkw verbracht
     wurden. None bedeutet Fernverkehr (automatischer 00:00-Schnitt).
 
+    korrektur=True erzeugt ein als „KORREKTURBLATT“ gekennzeichnetes Blatt
+    für genau den angegebenen Zeitraum (…_Korrektur.pdf). Bisherige PDFs
+    bleiben unverändert; der Abrechnungsstand (letzte Zeile) wird nicht
+    zurückgesetzt.
+
     Rueckgabe: Liste der erzeugten PDF-Dateien (Path).
     Der Abrechnungsstand wird in spesen_state.json aktualisiert.
     """
+    if korrektur and zeitraum is None:
+        raise ValueError(
+            "Ein Korrekturblatt benötigt einen ausgewählten Zeitraum.")
     st = load_state()
     ks = kartenstand(st, info["kartennummer"])
     letzte = ks.get("letzte_zeile")
@@ -1952,28 +2673,58 @@ def erstelle_spesenzettel(info, name, abteilung, personal_nr,
     max_tag = date.fromisoformat(letzte) if letzte else None
 
     for (von, bis), gruppe in gruppiere_nach_periode(zeilen):
-        ergaenzung = (von.isoformat(), bis.isoformat()) in bekannt
-        pfad = _neuer_pfad(info["nachname"], von, bis)
-        _schreibe_blatt(pfad, gruppe, von, bis, name, abteilung, personal_nr)
-        ks.setdefault("blaetter", []).append({
+        if korrektur:
+            ergaenzung = True
+            zusatz = "Korrektur"
+            hinweis = ("KORREKTURBLATT – neu berechnet am %s"
+                       % _fmt(date.today()))
+            pfad = _neuer_pfad(info["nachname"], von, bis, zusatz=zusatz)
+            _schreibe_blatt(pfad, gruppe, von, bis, name, abteilung,
+                            personal_nr, korrektur_text=hinweis)
+        else:
+            ergaenzung = (von.isoformat(), bis.isoformat()) in bekannt
+            pfad = _neuer_pfad(info["nachname"], von, bis)
+            _schreibe_blatt(pfad, gruppe, von, bis, name, abteilung,
+                            personal_nr)
+        eintrag = {
             "datei": pfad.name,
             "von": von.isoformat(),
             "bis": bis.isoformat(),
             "zeilen": len(gruppe),
             "ergaenzung": ergaenzung,
+            "details": _blatt_details(gruppe),
             "erstellt": datetime.now().isoformat(timespec="seconds"),
-        })
+        }
+        if korrektur:
+            eintrag["korrektur"] = True
+        ks.setdefault("blaetter", []).append(eintrag)
         log("Spesenzettel erstellt: %s" % pfad.name)
-        log("   Zeitraum %s – %s, %d Einträge%s"
-            % (_fmt(von), _fmt(bis), len(gruppe),
-               ", Ergänzung zu bereits erstelltem Blatt" if ergaenzung else ""))
+        if korrektur:
+            log("   Korrekturblatt für %s – %s, %d Einträge"
+                % (_fmt(von), _fmt(bis), len(gruppe)))
+        else:
+            log("   Zeitraum %s – %s, %d Einträge%s"
+                % (_fmt(von), _fmt(bis), len(gruppe),
+                   ", Ergänzung zu bereits erstelltem Blatt" if ergaenzung
+                   else ""))
         erstellt.append(pfad)
         echte = [z for z in gruppe if not z.get("leer")]
         letzter_tag = (echte or gruppe)[-1]["tag"]
         if max_tag is None or letzter_tag > max_tag:
             max_tag = letzter_tag
 
-    ks["letzte_zeile"] = max_tag.isoformat()
+    if korrektur:
+        if letzte:
+            ks["letzte_zeile"] = letzte
+        elif max_tag is not None:
+            ks["letzte_zeile"] = max_tag.isoformat()
+    else:
+        ks["letzte_zeile"] = max_tag.isoformat()
     save_state(st)
-    log("Abrechnungsstand gespeichert: abgerechnet bis %s" % _fmt(max_tag))
+    if korrektur and letzte:
+        log("Abrechnungsstand unverändert: abgerechnet bis %s"
+            % _fmt(date.fromisoformat(letzte)))
+    else:
+        log("Abrechnungsstand gespeichert: abgerechnet bis %s"
+            % _fmt(max_tag))
     return erstellt

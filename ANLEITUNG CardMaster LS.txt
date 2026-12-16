@@ -1,7 +1,7 @@
 CardMaster LS — Spesenzettel aus der Fahrerkarte — Anleitung
 ============================================================
 
-CardMaster LS (Version 1.5.1) liest die digitale Fahrerkarte
+CardMaster LS (Version 1.6.0) liest die digitale Fahrerkarte
 (Tachographenkarte) über einen USB-Kartenleser aus und befüllt daraus
 automatisch den Spesenzettel „Reisekostenabrechnung“ auf dem
 gescannten Originalformular. Zusätzlich zeigt es die Kartendaten des
@@ -11,6 +11,40 @@ Das Fenster erscheint in den Firmenfarben von LS Logistik (Dunkelblau
 #242E45, Rot #9C1006, Grün #94C11C) auf hellen Flächen. Farben,
 Schriften und die Gestaltung der Bedienelemente sind zentral in der
 Datei stil.py hinterlegt und lassen sich dort anpassen.
+
+Neu in Version 1.6.0
+--------------------
+• Korrekturmodus: Über „Korrekturblatt …“ auf der Seite „Spesenzettel“
+  wird zuerst der gewählte Zeitraum alt/neu gegenübergestellt (Beginn, Ende,
+  Dauer, km, Fahrzeug je Tag). Mit „Zeitraum als Korrekturblatt neu
+  berechnen“ entsteht eine neue PDF mit dem roten Vermerk „KORREKTURBLATT“
+  (…_Korrektur.pdf). Ältere PDFs bleiben unverändert, der Abrechnungsstand
+  wird nicht zurückgesetzt, und ein weiteres Korrekturblatt überschreibt
+  das vorherige nicht.
+• Plausibilitätsprüfung vor dem PDF-Export: Tages-km (EF 0504) werden mit
+  den Fahrzeugnutzungen (EF 0505) verglichen; außerdem werden rückwärts
+  laufende oder springende Odometer, überlappende/ungültige
+  Nutzungszeiträume, Abweichungen zwischen Dauer und Beginn/Ende sowie
+  negative Kilometer gemeldet. Bei Befunden erscheint ein Dialog
+  (Fortsetzen/Abbrechen), alle Befunde stehen im Protokoll.
+• Tagesdetail: Auf der Seite „Spesenzettel“ zeigt „Tagesdetail /
+  Fahrzeugabschnitte …“ (oder Doppelklick auf eine Zeile) alle Fahrzeuge
+  des Tages mit Zeitraum, Dauer, Kennzeichen, FIN und km. Der Tagesnachweis
+  lässt sich optional als Textdatei speichern.
+• Zeitumstellung: Aktivitätszeiten werden in Europe/Berlin über
+  Sommer-/Winterzeit korrekt berechnet (auch Nachtschichten über die
+  Umstellung hinweg).
+• Robustes Speichern: Abrechnungsstand, Ortscache und Einstellungen werden
+  atomar geschrieben; bei beschädigter Datei wird auf die .bak-Sicherung
+  zurückgefallen.
+• Komfort und Daten: .ddd-Dateien können per Drag & Drop ins Fenster
+  abgelegt werden. Bei bereits geladener, älterer oder doppelter Karte
+  erscheint eine Warnung. Unter „Einstellungen“ gibt es die
+  Datenverwaltung (Dateien ansehen, exportieren, löschen) und die
+  Formular-Kalibrierung (Overlay in X/Y-Pixeln verschieben).
+• Release: Zentrale Versionsquelle version.py, Versionsprüfung in der
+  GitHub-Action sowie automatischer Build inkl. Prüfsumme und GitHub-Release
+  beim Setzen eines Tags (z. B. v1.6.0).
 
 Neu in Version 1.5.1
 --------------------
@@ -211,7 +245,7 @@ Neu in Version 1.4.2
 
 Installation (einmalig)
 -----------------------
-Setup starten:   installer\Ausgabe\CardMaster-Setup-1.5.1.exe
+Setup starten:   installer\Ausgabe\CardMaster-Setup-1.6.0.exe
                   (Doppelklick, dann „Weiter“ — keine Administrator-Rechte nötig)
 
 Im Assistenten lässt sich der Installationsordner frei wählen
@@ -289,14 +323,72 @@ Bedienung
    exakte Dauer (Minuten genau, keine Rundung). Bei einem Grenzübertritt
    am Tag wird das Land ergänzt, z. B. „Dienstfahrt (D,NL)“.
    Kosten-Spalten bleiben frei.
+   Vor dem Erstellen prüft das Programm die Daten automatisch
+   (Plausibilitätsprüfung, siehe unten). Hat die Karte mehrere Fahrzeuge
+   an einem Tag, stehen auf dem Blatt alle Kennzeichen (z. B.
+   „HB LS493/HB LS701“).
    Pro Abrechnungszeitraum (16. bis 15. des Folgemonats) wird ein Blatt
    erzeugt; sind mehr als 26 Zeilen dabei, bekommt das Blatt weitere
    Seiten.
    Über „Ordner öffnen“ gelangt man direkt zu den erstellten Dateien.
 
+5. Korrekturblatt: Wurde ein Zeitraum bereits abgerechnet und soll neu
+   berechnet werden, zuerst unter „Zeitraum“ die Abrechnungsperiode
+   auswählen und dann „Korrekturblatt …“ wählen. Die Vorschau zeigt
+   bisherige und neue Zeiten, Dauer, km und Fahrzeuge je Tag sowie die
+   Summe der Kilometer. Mit „Zeitraum als Korrekturblatt neu berechnen“
+   entsteht eine neue Datei …_Korrektur.pdf mit dem roten Vermerk
+   „KORREKTURBLATT“. Bisherige PDFs bleiben unverändert; der
+   Abrechnungsstand wird nicht zurückgesetzt. Gibt es keine Unterschiede,
+   bleibt der Knopf deaktiviert.
+
+6. Tagesdetail und Tagesnachweis: Zeile in der Tabelle auswählen und
+   „Tagesdetail / Fahrzeugabschnitte …“ (oder Doppelklick) öffnen. Der
+   Dialog zeigt je Fahrzeug Beginn, Ende, Dauer, Kennzeichen, FIN und km
+   sowie die Summe der Abschnitte. Über „Tagesnachweis speichern …“ kann
+   dieser Nachweis zusätzlich als Textdatei (Tagesnachweis_JJJJ-MM-TT.txt)
+   abgelegt werden.
+
+Plausibilitätsprüfung
+---------------------
+Vor dem PDF-Export prüft CardMaster LS automatisch:
+  • Tages-km der Fahrerkarte (EF 0504) gegen die Summe der
+    Fahrzeugnutzungen (EF 0505),
+  • Tage mit mehreren Fahrzeugen (Hinweis),
+  • rückwärts laufende oder springende Kilometerstände,
+  • überlappende oder ungültige Nutzungszeiträume,
+  • Dauer der Tabellenzeile gegen Beginn und Ende (inkl. Zeitumstellung),
+  • negative oder ungültige Kilometerangaben.
+Bei Warnungen oder Hinweisen erscheint ein Dialog mit der Liste; mit
+„Fortsetzen“ wird das Blatt erstellt, mit „Abbrechen“ nicht. Alle Befunde
+stehen zusätzlich im Protokoll.
+
+Kartenwarnungen und Drag & Drop
+-------------------------------
+Eine .ddd-Datei kann aus dem Explorer direkt in das CardMaster-LS-Fenster
+gezogen werden. Beim Laden prüft das Programm:
+  • Ist die Datei bereits geladen, wird nachgefragt, ob sie erneut
+    eingelesen werden soll.
+  • Ist der Kartenstand älter als die zuletzt für diese Karte gelesene
+    Fassung, warnt das Programm und fragt vor dem Laden nach.
+  • Ist eine identische .ddd-Datei bereits im Download-Ordner vorhanden
+    oder dieselbe Karte schon aus einer anderen Datei geladen, erscheint
+    eine Warnung.
+
+Datenverwaltung und Formular-Kalibrierung
+-----------------------------------------
+Im Reiter „Einstellungen“:
+  • Datenverwaltung: .ddd-Dateien bzw. PDF-Spesenzettel auflisten,
+    „Exportieren …“ (Kopie an einen anderen Ort), „Löschen“ (nach
+    Rückfrage) und „Aktualisieren“.
+  • Formular-Kalibrierung: Verschiebt alle Einträge auf dem Spesenzettel
+    gegenüber dem Scan um X/Y-Pixel (-200 bis 200; positiv = rechts/unten).
+    Eingaben mit „Übernehmen“ speichern, „Zurücksetzen“ stellt 0/0 her.
+    Die Einstellung gilt für alle Karten.
+
 Speicherorte ändern
 -------------------
-Auf der Startseite unter „Speicherorte“ lassen sich zwei Ordner
+Im Reiter „Einstellungen“ unter „Speicherorte“ lassen sich zwei Ordner
 getrennt festlegen:
 
   • „.ddd-Downloads“ — Zielordner für die beim Auslesen erzeugten
@@ -431,6 +523,20 @@ installer_bauen.bat.
   "C:\Users\USER\AppData\Local\Programs\Inno Setup 6\ISCC.exe"
   installer\cardmaster.iss
 (Installer-Ordner „Inno Setup 6“ wurde per winget installiert.)
+
+Version und Release
+-------------------
+Die aktuelle Version steht zentral in version.py. Nach Änderung:
+  py installer\version_verwalten.py            (abgeleitete Dateien angleichen)
+  py installer\version_verwalten.py --pruefen  (nur prüfen)
+Der Abgleich prüft/aktualisiert version.txt, cardmaster.iss, README,
+Anleitung, installer_bauen.bat und checksumme.py.
+Ein Tag v1.6.0 (Push auf GitHub) löst die GitHub-Action aus: Versions-,
+Syntax- und Testprüfung, Build der CardMaster LS.exe, Setup-Kompilierung,
+SHA-256-Prüfsumme und Veröffentlichung im GitHub-Release.
+Hinweis: Das Setup ist nicht code-signiert; Windows SmartScreen kann beim
+ersten Start einen Hinweis anzeigen. Eine Code-Signatur ist nur mit eigenem
+Zertifikat möglich und ist nicht eingerichtet.
 
 Dateien (Entwicklung)
 ---------------------

@@ -2,7 +2,7 @@
 """SHA-256-Prüfsumme zu einer Datei erzeugen.
 
 Aufruf:
-    py installer\\checksumme.py installer\\Ausgabe\\CardMaster-Setup-1.5.1.exe
+    py installer\\checksumme.py installer\\Ausgabe\\CardMaster-Setup-1.6.0.exe
 
 Erzeugt daneben die Datei ``…exe.sha256``. Sie enthält den Hash und den
 Dateinamen (Format wie bei „sha256sum“) und wird zusammen mit dem Setup

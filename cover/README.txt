@@ -1,4 +1,4 @@
-CardMaster LS 1.5.0 – CD-Hüllen-Set
+CardMaster LS 1.6.0 – CD-Hüllen-Set
 ===================================
 
 Druckfertige Dateien (300 dpi):
@@ -8,7 +8,7 @@ Druckfertige Dateien (300 dpi):
   cardmaster_rueckseite.png     Rückseite mit zwei 6-mm-Rücken,
                                 162 x 124 mm (inkl. 3 mm Beschnitt)
   cardmaster_label.png          CD-Label, 120 mm Durchmesser, 126 x 126 mm Blatt
-  CardMaster-LS-1.5.0-CD-Cover.pdf   Alle drei Seiten als PDF
+  CardMaster-LS-1.6.0-CD-Cover.pdf   Alle drei Seiten als PDF
 
 Drucken
 -------

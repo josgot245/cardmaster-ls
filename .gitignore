@@ -8,6 +8,7 @@ __pycache__/
 installer/build/
 installer/dist/
 installer/Ausgabe/
+iso_inhalt/
 *.exe
 *.pdb
 

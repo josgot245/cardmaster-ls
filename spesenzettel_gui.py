@@ -24,10 +24,11 @@ Wird die Karte eines anderen Fahrers gelesen, gilt deren eigener Stand
 import contextlib
 import io
 import os
+import shutil
 import sys
 import threading
 import traceback
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -62,7 +63,14 @@ class App(tk.Tk):
         self.pdf_ordner_var = tk.StringVar()
         self.leser_var = tk.StringVar()        # Kartenleser-Auswahl
         self.leser_hinweis_var = tk.StringVar()
+        self.offset_x_var = tk.StringVar(value="0")
+        self.offset_y_var = tk.StringVar(value="0")
+        self.offset_hinweis_var = tk.StringVar()
+        self._tabellen_map = {}                # Treeview-Zeile -> Datensatz
+        self._drag_proc = None                 # Windows-Drag-&-Drop-Callback
+        self._drag_old = None
         self._oberflaeche()
+        self._drag_drop_aktivieren()
         stil.hand_cursor(self)
         self.info = None                      # Ergebnis von spesen_lib.lade_ddd
         self.kartenstaende = spesen_lib.load_state()["karten"]
@@ -281,6 +289,11 @@ class App(tk.Tk):
             self.btn_karte.state(["disabled"])
             ttk.Label(quelle, text="pyscard fehlt – Kartenlesen nicht möglich",
                       foreground=stil.ROT).grid(row=0, column=2, padx=8)
+        ttk.Label(quelle, foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN),
+                  text="Tipp: Eine .ddd-Datei kann auch einfach in dieses "
+                       "Fenster gezogen und abgelegt werden.").grid(
+            row=2, column=0, columnspan=4, sticky="w", pady=(8, 0))
 
         # Fortschritt (nur während Auslesen/Erstellen sichtbar)
         self.fortschritt = ttk.Progressbar(quelle, mode="indeterminate",
@@ -503,7 +516,7 @@ class App(tk.Tk):
         canvas.bind("<MouseWheel>", scrollen)
 
         inhalt.columnconfigure(0, weight=1)
-        inhalt.rowconfigure(6, weight=1)
+        inhalt.rowconfigure(8, weight=1)
 
         ttk.Label(inhalt, text="Einstellungen",
                   foreground=stil.NAVY,
@@ -568,9 +581,61 @@ class App(tk.Tk):
                   ).grid(row=2, column=0, columnspan=4, sticky="w",
                          pady=(5, 0))
 
+        # --- Formular-Kalibrierung ---------------------------------------
+        # Feineinstellung fuer gescannte Originalformulare, falls die
+        # gedruckten Zeilen nicht exakt mit dem Overlay uebereinstimmen.
+        kal_karte = stil.Karte(inhalt, titel="Formular-Kalibrierung",
+                               padding=(16, 12))
+        kal_karte.grid(row=5, column=0, sticky="ew", padx=16, pady=(8, 8))
+        kal = kal_karte.innen
+        ttk.Label(kal, foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN), wraplength=760,
+                  justify="left",
+                  text="Verschiebt alle Einträge auf dem Spesenzettel (Zeiten, "
+                       "Kennzeichen, Kilometer, Texte) gegenüber dem Scan. "
+                       "Werte in Pixeln von -200 bis 200; positiv = nach "
+                       "rechts/unten. Standard ist 0 / 0.").grid(
+            row=0, column=0, columnspan=7, sticky="w", pady=(0, 6))
+        ttk.Label(kal, text="X-Offset:").grid(row=1, column=0, sticky="w")
+        ttk.Spinbox(kal, from_=-200, to=200, increment=1, width=7,
+                    textvariable=self.offset_x_var).grid(
+            row=1, column=1, padx=(4, 14))
+        ttk.Label(kal, text="Y-Offset:").grid(row=1, column=2, sticky="w")
+        ttk.Spinbox(kal, from_=-200, to=200, increment=1, width=7,
+                    textvariable=self.offset_y_var).grid(
+            row=1, column=3, padx=(4, 14))
+        ttk.Button(kal, text="Übernehmen",
+                   command=self.kalibrierung_uebernehmen).grid(
+            row=1, column=4)
+        ttk.Button(kal, text="Zurücksetzen",
+                   command=self.kalibrierung_zuruecksetzen).grid(
+            row=1, column=5, padx=(8, 0))
+        ttk.Label(kal, textvariable=self.offset_hinweis_var,
+                  foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN)).grid(
+            row=1, column=6, sticky="w", padx=(12, 0))
+
+        # --- Datenverwaltung ----------------------------------------------
+        daten_karte = stil.Karte(inhalt, titel="Datenverwaltung",
+                                 padding=(16, 12))
+        daten_karte.grid(row=6, column=0, sticky="ew", padx=16, pady=(0, 8))
+        daten = daten_karte.innen
+        ttk.Label(daten, foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN), wraplength=760,
+                  justify="left",
+                  text="Karten-Downloads (.ddd) und erzeugte Spesenzettel "
+                       "(PDF) ansehen, exportieren oder löschen.").grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        ttk.Button(daten, text=".ddd-Dateien verwalten …",
+                   command=lambda: self._dateien_verwalten("ddd")).grid(
+            row=1, column=0, sticky="w")
+        ttk.Button(daten, text="PDF-Dateien verwalten …",
+                   command=lambda: self._dateien_verwalten("pdf")).grid(
+            row=1, column=1, sticky="w", padx=(8, 0))
+
         # --- Diagnose -----------------------------------------------------
         diag_karte = stil.Karte(inhalt, titel="Diagnose", padding=(16, 12))
-        diag_karte.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 8))
+        diag_karte.grid(row=7, column=0, sticky="ew", padx=16, pady=(0, 8))
         diag = diag_karte.innen
         diag.columnconfigure(3, weight=1)     # Freiraum rechts der Knöpfe
         ttk.Label(diag, foreground=stil.GEDAEMPFT,
@@ -599,10 +664,296 @@ class App(tk.Tk):
             row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         self._ordner_anzeigen()
+        self._kalibrierung_anzeigen()
         self._leser_aktualisieren()
         rad_binden(inhalt)
         breite_anpassen()
         bereich_anpassen()
+
+    # ------------------------------------------------- Kalibrierung/Daten
+
+    def _kalibrierung_anzeigen(self):
+        """Gespeicherten Formular-Offset in die Eingabefelder uebernehmen."""
+        x, y = spesen_lib.formular_offset()
+        self.offset_x_var.set(("%g" % x))
+        self.offset_y_var.set(("%g" % y))
+        if x or y:
+            self.offset_hinweis_var.set("aktiv: X %g px, Y %g px" % (x, y))
+        else:
+            self.offset_hinweis_var.set("Standard (0 / 0)")
+
+    def kalibrierung_uebernehmen(self):
+        """Eingegebenen Offset pruefen und dauerhaft speichern."""
+        try:
+            x = float(self.offset_x_var.get().strip().replace(",", "."))
+            y = float(self.offset_y_var.get().strip().replace(",", "."))
+            x, y = spesen_lib.setze_formular_offset(x, y)
+        except (ValueError, TypeError) as e:
+            messagebox.showerror("Formular-Kalibrierung", str(e))
+            return
+        self._kalibrierung_anzeigen()
+        self.log("Formular-Kalibrierung gespeichert: X %g px, Y %g px."
+                 % (x, y))
+
+    def kalibrierung_zuruecksetzen(self):
+        """Formular-Offset auf 0 / 0 zurueckstellen."""
+        spesen_lib.setze_formular_offset(0, 0)
+        self._kalibrierung_anzeigen()
+        self.log("Formular-Kalibrierung zurückgesetzt (0 / 0).")
+
+    def _dateien_verwalten(self, art):
+        """Dialog: .ddd-Downloads oder PDFs ansehen, exportieren, loeschen."""
+        if art == "ddd":
+            ordner = spesen_lib.ddd_ordner()
+            endung = ".ddd"
+            titel = "Karten-Downloads (.ddd)"
+        else:
+            ordner = spesen_lib.pdf_ordner()
+            endung = ".pdf"
+            titel = "Spesenzettel (PDF)"
+
+        fenster = tk.Toplevel(self)
+        fenster.title("Datenverwaltung – " + titel)
+        fenster.transient(self)
+        fenster.resizable(True, True)
+        fenster.grab_set()
+        stil.anwenden(fenster)
+        stil.hand_cursor(fenster)
+        rahmen = ttk.Frame(fenster, padding=(16, 14))
+        rahmen.pack(fill="both", expand=True)
+        rahmen.columnconfigure(0, weight=1)
+        rahmen.rowconfigure(2, weight=1)
+
+        ttk.Label(rahmen, text="Ordner: %s" % ordner,
+                  foreground=stil.GEDAEMPFT,
+                  font=stil.schrift(stil.PT_KLEIN)).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        spalten = (("name", "Datei", 360, "w"),
+                   ("geaendert", "Geändert", 150, "center"),
+                   ("groesse", "Größe", 90, "e"))
+        baum = ttk.Treeview(rahmen, show="headings", height=12,
+                            columns=[s[0] for s in spalten],
+                            selectmode="browse")
+        for sid, text, breite, anker in spalten:
+            baum.heading(sid, text=text)
+            baum.column(sid, width=breite, anchor=anker)
+        baum.grid(row=2, column=0, sticky="nsew")
+        balken = ttk.Scrollbar(rahmen, orient="vertical", command=baum.yview)
+        balken.grid(row=2, column=1, sticky="ns")
+        baum.configure(yscrollcommand=balken.set)
+        stil.zebra_konfigurieren(baum)
+
+        dateien = {}
+
+        def liste_fuellen():
+            for iid in baum.get_children():
+                baum.delete(iid)
+            dateien.clear()
+            try:
+                eintraege = sorted(
+                    (p for p in ordner.iterdir()
+                     if p.is_file() and p.suffix.lower() == endung),
+                    key=lambda p: p.stat().st_mtime, reverse=True) \
+                    if ordner.is_dir() else []
+            except OSError as e:
+                messagebox.showerror("Datenverwaltung", str(e),
+                                     parent=fenster)
+                return
+            for p in eintraege:
+                try:
+                    st = p.stat()
+                    geaendert = datetime.fromtimestamp(
+                        st.st_mtime).strftime("%d.%m.%Y %H:%M")
+                    groesse = "%.0f KB" % (st.st_size / 1024.0)
+                except OSError:
+                    geaendert, groesse = "?", "?"
+                iid = baum.insert("", "end", values=(p.name, geaendert,
+                                                     groesse))
+                dateien[iid] = p
+
+        def auswahl():
+            sel = baum.selection()
+            if not sel:
+                messagebox.showinfo("Datenverwaltung",
+                                    "Bitte zuerst eine Datei auswählen.",
+                                    parent=fenster)
+                return None
+            return dateien.get(sel[0])
+
+        def exportieren():
+            quelle = auswahl()
+            if quelle is None:
+                return
+            ziel = filedialog.asksaveasfilename(
+                parent=fenster, title="Datei exportieren",
+                initialdir=str(ordner), initialfile=quelle.name,
+                defaultextension=endung,
+                filetypes=[("%s-Dateien" % endung[1:].upper(),
+                            "*" + endung), ("Alle Dateien", "*.*")])
+            if not ziel:
+                return
+            try:
+                if Path(ziel).resolve() != quelle.resolve():
+                    shutil.copy2(quelle, ziel)
+            except OSError as e:
+                messagebox.showerror("Exportieren", str(e), parent=fenster)
+                return
+            self.log("Datei exportiert: %s → %s" % (quelle.name, ziel))
+
+        def loeschen():
+            quelle = auswahl()
+            if quelle is None:
+                return
+            if not messagebox.askyesno(
+                    "Datei löschen",
+                    "Soll „%s“ endgültig gelöscht werden?\n\n%s"
+                    % (quelle.name, quelle), parent=fenster, icon="warning"):
+                return
+            try:
+                quelle.unlink()
+            except OSError as e:
+                messagebox.showerror("Löschen", str(e), parent=fenster)
+                return
+            self.log("Datei gelöscht: %s" % quelle.name)
+            liste_fuellen()
+
+        anzahl_label = ttk.Label(rahmen, foreground=stil.GEDAEMPFT,
+                                 font=stil.schrift(stil.PT_KLEIN),
+                                 text="0 Datei(en) in diesem Ordner.")
+        anzahl_label.grid(row=1, column=0, sticky="w", pady=(0, 6))
+        knoepfe = ttk.Frame(rahmen)
+        knoepfe.grid(row=3, column=0, columnspan=2, sticky="ew",
+                     pady=(12, 0))
+        ttk.Button(knoepfe, text="Exportieren …",
+                   command=exportieren).pack(side="left")
+        ttk.Button(knoepfe, text="Löschen",
+                   command=loeschen).pack(side="left", padx=(8, 0))
+        ttk.Button(knoepfe, text="Aktualisieren",
+                   command=liste_fuellen).pack(side="left", padx=(8, 0))
+        ttk.Button(knoepfe, text="Schließen",
+                   command=fenster.destroy).pack(side="right")
+        fenster.bind("<Escape>", lambda _e: fenster.destroy())
+
+        def anzahl_aktualisieren(_e=None):
+            try:
+                anzahl = len(baum.get_children())
+                anzahl_label.configure(
+                    text="%d Datei(en) in diesem Ordner." % anzahl)
+            except tk.TclError:
+                return
+
+        baum.bind("<<TreeviewSelect>>", anzahl_aktualisieren)
+        liste_fuellen()
+        anzahl_aktualisieren()
+        fenster.update_idletasks()
+        stil.fenster_einpassen(
+            fenster, max(560, min(760, fenster.winfo_reqwidth())),
+            max(320, min(620, fenster.winfo_reqheight())),
+            parent=self, rand=20)
+        fenster.wait_window()
+
+    def _drag_drop_aktivieren(self):
+        """Windows-Drag-&-Drop fuer .ddd-Dateien (ohne Zusatzpaket).
+
+        Nutzt WM_DROPFILES ueber ctypes; auf anderen Systemen bleibt der
+        Dialog „.ddd-Datei öffnen“ die Eingabe.
+        """
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            shell32 = ctypes.windll.shell32
+            hwnd = self.winfo_id()
+            user32.GetParent.argtypes = [wintypes.HWND]
+            user32.GetParent.restype = wintypes.HWND
+            try:
+                hwnd = user32.GetParent(hwnd) or hwnd
+            except Exception:
+                pass
+            LRESULT = ctypes.c_ssize_t
+            WNDPROC = ctypes.WINFUNCTYPE(
+                LRESULT, wintypes.HWND, wintypes.UINT,
+                wintypes.WPARAM, wintypes.LPARAM)
+            set_ptr = getattr(user32, "SetWindowLongPtrW", None) \
+                or user32.SetWindowLongW
+            get_ptr = getattr(user32, "GetWindowLongPtrW", None) \
+                or user32.GetWindowLongW
+            set_ptr.argtypes = [wintypes.HWND, ctypes.c_int, WNDPROC]
+            set_ptr.restype = ctypes.c_void_p
+            get_ptr.argtypes = [wintypes.HWND, ctypes.c_int]
+            get_ptr.restype = ctypes.c_void_p
+            call_proc = user32.CallWindowProcW
+            call_proc.argtypes = [ctypes.c_void_p, wintypes.HWND,
+                                  wintypes.UINT, wintypes.WPARAM,
+                                  wintypes.LPARAM]
+            call_proc.restype = LRESULT
+            shell32.DragQueryFileW.argtypes = [
+                wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR,
+                wintypes.UINT]
+            shell32.DragQueryFileW.restype = wintypes.UINT
+            shell32.DragFinish.argtypes = [wintypes.HANDLE]
+            shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+            GWLP_WNDPROC = -4
+            WM_DROPFILES = 0x0233
+            alter_proc = get_ptr(hwnd, GWLP_WNDPROC)
+            if not alter_proc:
+                return
+            self._drag_old = alter_proc
+
+            def wndproc(h, msg, wparam, lparam):
+                if msg == WM_DROPFILES:
+                    try:
+                        anzahl = shell32.DragQueryFileW(
+                            wparam, 0xFFFFFFFF, None, 0)
+                        pfade = []
+                        for i in range(anzahl):
+                            laenge = shell32.DragQueryFileW(
+                                wparam, i, None, 0)
+                            puffer = ctypes.create_unicode_buffer(laenge + 1)
+                            shell32.DragQueryFileW(
+                                wparam, i, puffer, laenge + 1)
+                            pfade.append(puffer.value)
+                        shell32.DragFinish(wparam)
+                        if pfade:
+                            self.after(0, self._dateien_abgelegt, pfade)
+                    except Exception as e:
+                        try:
+                            self.after(0, self.log,
+                                       "FEHLER bei Drag & Drop: %s" % e)
+                        except Exception:
+                            pass
+                    return 0
+                return call_proc(alter_proc, h, msg, wparam, lparam)
+
+            self._drag_proc = WNDPROC(wndproc)
+            neu = set_ptr(hwnd, GWLP_WNDPROC, self._drag_proc)
+            if not neu:
+                self._drag_proc = None
+                return
+            shell32.DragAcceptFiles(hwnd, True)
+        except Exception:
+            # Drag & Drop ist Komfort; Fehler duerfen den Start nicht stoeren.
+            self._drag_proc = None
+
+    def _dateien_abgelegt(self, pfade):
+        """Per Drag & Drop abgelegte Dateien pruefen und .ddd laden."""
+        if not pfade:
+            return
+        ddd = [Path(p) for p in pfade
+               if Path(p).is_file() and Path(p).suffix.lower() == ".ddd"]
+        if not ddd:
+            messagebox.showwarning(
+                "Datei ablegen",
+                "Bitte eine Fahrerkarten-Datei (.ddd) ablegen.",
+                parent=self)
+            return
+        if len(ddd) > 1:
+            self.log("Mehrere .ddd-Dateien abgelegt (%d) — lade die erste."
+                     % len(ddd))
+        self.geladen(str(ddd[0]))
 
     # ------------------------------------------------------------ Diagnose
 
@@ -1016,7 +1367,12 @@ class App(tk.Tk):
 
         self.summe_var = tk.StringVar(value="")
         ttk.Label(fahrten, textvariable=self.summe_var).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            row=2, column=0, sticky="w", pady=(6, 0))
+        self.btn_detail = ttk.Button(
+            fahrten, text="Tagesdetail / Fahrzeugabschnitte …",
+            command=self.tagesdetail_anzeigen)
+        self.btn_detail.grid(row=2, column=1, sticky="e", pady=(6, 0))
+        self.tree.bind("<Double-1>", self.tagesdetail_anzeigen)
 
         # --- Aktionen -----------------------------------------------------
         aktion = ttk.Frame(rahmen)
@@ -1027,22 +1383,25 @@ class App(tk.Tk):
             style="PrimaerRot.TButton", command=self.erstellen,
             state="disabled")
         self.btn_erstellen.grid(row=0, column=0)
+        self.btn_korrektur = ttk.Button(
+            aktion, text="Korrekturblatt …", command=self.korrektur_vorschau)
+        self.btn_korrektur.grid(row=0, column=1, padx=(8, 0))
         self.oeffnen_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(aktion, text="PDF nach dem Erstellen öffnen",
                         variable=self.oeffnen_var).grid(
-            row=0, column=1, padx=16)
+            row=0, column=2, padx=16)
         self.btn_ordner = ttk.Button(
             aktion, text="Ordner öffnen", image=assets.lade("btn_ordner"),
             compound="left", command=self.ordner_oeffnen)
-        self.btn_ordner.grid(row=0, column=2, padx=(16, 0))
+        self.btn_ordner.grid(row=0, column=3, padx=(16, 0))
         self.btn_hilfe = ttk.Button(
             aktion, text="Anleitung", image=assets.lade("btn_hilfe"),
             compound="left", command=self.anleitung_oeffnen)
-        self.btn_hilfe.grid(row=0, column=3, padx=(8, 0))
+        self.btn_hilfe.grid(row=0, column=4, padx=(8, 0))
         self.datei_var = tk.StringVar()
         ttk.Label(aktion, textvariable=self.datei_var,
                   foreground=stil.GEDAEMPFT, font=stil.schrift(stil.PT_KLEIN)).grid(
-            row=1, column=0, columnspan=4, sticky="w", pady=(5, 0))
+            row=1, column=0, columnspan=5, sticky="w", pady=(5, 0))
         self._ordner_anzeigen()
 
     # ------------------------------------------------------------ Protokoll
@@ -1204,13 +1563,141 @@ class App(tk.Tk):
 
     # -------------------------------------------------------------- Anzeige
 
+    @staticmethod
+    def _download_stand(info, pfad):
+        """Zeitpunkt des Karten-Downloads (EF 050E) oder Dateiänderung."""
+        zeit = info.get("letzter_download")
+        if isinstance(zeit, datetime):
+            if zeit.tzinfo is None:
+                zeit = zeit.replace(tzinfo=timezone.utc)
+            return zeit
+        try:
+            return datetime.fromtimestamp(Path(pfad).stat().st_mtime,
+                                          tz=timezone.utc)
+        except OSError:
+            return None
+
+    def _kartenwarnungen(self, info, pfad):
+        """Pruefen, ob die Karte bereits geladen, aelter oder doppelt ist.
+
+        Rueckgabe True = laden fortsetzen, False = abbrechen.
+        """
+        pfad = Path(pfad)
+        try:
+            ziel_pfad = pfad.resolve()
+        except OSError:
+            ziel_pfad = pfad
+        if self.info and self.info.get("pfad"):
+            alt_pfad = Path(self.info["pfad"])
+            try:
+                gleich = alt_pfad.resolve() == ziel_pfad
+            except OSError:
+                gleich = alt_pfad == pfad
+            if gleich:
+                if not messagebox.askyesno(
+                        "Karte bereits geladen",
+                        "Die Datei „%s“ ist bereits geladen.\n\n"
+                        "Trotzdem erneut einlesen?" % pfad.name,
+                        icon="warning"):
+                    self.log("WARNUNG: Bereits geladene Karte nicht erneut "
+                             "geladen: %s" % pfad.name)
+                    return False
+                self.log("WARNUNG: Bereits geladene Karte wird erneut "
+                         "eingelesen: %s" % pfad.name)
+
+        st = spesen_lib.load_state()
+        ks = spesen_lib.kartenstand(st, info["kartennummer"])
+        neu_zeit = self._download_stand(info, pfad)
+        alt_zeit = None
+        alt_text = ks.get("letzter_download")
+        if alt_text:
+            try:
+                alt_zeit = datetime.fromisoformat(alt_text)
+                if alt_zeit.tzinfo is None:
+                    alt_zeit = alt_zeit.replace(tzinfo=timezone.utc)
+            except ValueError:
+                alt_zeit = None
+
+        def lokal(zeit):
+            return zeit.astimezone().strftime("%d.%m.%Y %H:%M")
+
+        if neu_zeit and alt_zeit and neu_zeit < alt_zeit:
+            if not messagebox.askyesno(
+                    "Ältere Karte",
+                    "Die gewählte Datei „%s“ ist älter (Stand %s) als die "
+                    "zuletzt für diese Karte gelesene Fassung (Stand %s).\n\n"
+                    "Ältere Karte trotzdem laden?"
+                    % (pfad.name, lokal(neu_zeit), lokal(alt_zeit)),
+                    icon="warning"):
+                self.log("WARNUNG: Ältere Karte nicht geladen: %s (Stand %s, "
+                         "zuletzt %s)." % (pfad.name, lokal(neu_zeit),
+                                           lokal(alt_zeit)))
+                return False
+            self.log("WARNUNG: Ältere Karte geladen: %s (Stand %s, zuletzt "
+                     "%s)." % (pfad.name, lokal(neu_zeit), lokal(alt_zeit)))
+
+        # Doppelte Karte: identischer Inhalt im Download-Ordner oder
+        # dieselbe Karte bereits aus einer anderen Datei geladen.
+        hinweise = []
+        try:
+            eigene_bytes = pfad.read_bytes()
+        except OSError:
+            eigene_bytes = None
+        ordner = spesen_lib.ddd_ordner()
+        if ordner.is_dir() and eigene_bytes is not None:
+            for kandidat in sorted(ordner.iterdir()):
+                if not kandidat.is_file() \
+                        or kandidat.suffix.lower() != ".ddd":
+                    continue
+                try:
+                    if kandidat.resolve() == ziel_pfad:
+                        continue
+                    if kandidat.stat().st_size == len(eigene_bytes) \
+                            and kandidat.read_bytes() == eigene_bytes:
+                        hinweise.append(
+                            "Identische .ddd-Datei bereits im Datenordner "
+                            "vorhanden: %s" % kandidat.name)
+                except OSError:
+                    continue
+        if self.info and self.info.get("kartennummer") \
+                == info["kartennummer"] and self.info.get("pfad"):
+            alt_pfad = Path(self.info["pfad"])
+            try:
+                andere = alt_pfad.resolve() != ziel_pfad
+            except OSError:
+                andere = alt_pfad != pfad
+            if andere and self.info.get("letzter_download") is not None \
+                    and self.info.get("letzter_download") \
+                    == info.get("letzter_download"):
+                hinweise.append(
+                    "Diese Karte ist bereits aus der Datei „%s“ geladen."
+                    % alt_pfad.name)
+        if hinweise:
+            for text in hinweise:
+                self.log("WARNUNG: " + text)
+            messagebox.showwarning("Doppelte Karte", "\n".join(hinweise),
+                                   parent=self)
+
+        if neu_zeit and (alt_zeit is None or neu_zeit > alt_zeit):
+            ks["letzter_download"] = neu_zeit.isoformat()
+            spesen_lib.save_state(st)
+        return True
+
     def geladen(self, pfad):
         """.ddd auswerten und Oberflaeche fuellen."""
+        pfad = Path(pfad)
+        if pfad.suffix.lower() != ".ddd":
+            messagebox.showwarning(
+                ".ddd öffnen",
+                "Bitte eine Fahrerkarten-Datei (.ddd) auswählen.")
+            return
         try:
             info = spesen_lib.lade_ddd(pfad)
         except Exception as e:
-            self.log("Fehler beim Auswerten von %s: %s" % (Path(pfad).name, e))
+            self.log("Fehler beim Auswerten von %s: %s" % (pfad.name, e))
             messagebox.showerror(".ddd auswerten", str(e))
+            return
+        if not self._kartenwarnungen(info, pfad):
             return
 
         if self.info and self.info["kartennummer"] != info["kartennummer"]:
@@ -1675,21 +2162,24 @@ class App(tk.Tk):
         self._perioden_aktualisieren()
         for iid in self.tree.get_children():
             self.tree.delete(iid)
+        self._tabellen_map.clear()
         zeilen = self._anzeige()
         nr = 0
         for position, t in enumerate(zeilen, start=1):
             tags = stil.zebra_tags(position)
             if t.get("leer"):
-                self.tree.insert("", "end", values=(
+                iid = self.tree.insert("", "end", values=(
                     "", "", "", "", "", "", "", "", ""), tags=tags)
+                self._tabellen_map[iid] = t
                 continue
             nr += 1
-            self.tree.insert("", "end", values=(
+            iid = self.tree.insert("", "end", values=(
                 nr, spesen_lib._fmt(t["tag"]), t["beginn"], t["ende"],
                 t["dauer"], t["km"],
                 spesen_lib.ortstext(t, "start"),
                 spesen_lib.ortstext(t, "ziel"),
                 t.get("fahrzeug", "")), tags=tags)
+            self._tabellen_map[iid] = t
         if self._heim is not None:
             self.fahrten_frame.configure(
                 text="Noch nicht abgerechnete Tage (Heimatort %s)"
@@ -1748,6 +2238,407 @@ class App(tk.Tk):
             "Die Anleitung „ANLEITUNG CardMaster LS.txt“ wurde nicht "
             "gefunden.")
 
+    # ------------------------------------------------- Tagesdetail
+
+    def tagesdetail_anzeigen(self, event=None):
+        """Fahrzeugabschnitte des gewaehlten Tages anzeigen."""
+        if not self.info:
+            return
+        iid = ""
+        if event is not None and getattr(event, "y", None) is not None:
+            iid = self.tree.identify_row(event.y)
+        if not iid:
+            auswahl = self.tree.selection()
+            iid = auswahl[0] if auswahl else ""
+        t = self._tabellen_map.get(iid)
+        if not t or t.get("leer"):
+            messagebox.showinfo(
+                "Tagesdetail",
+                "Bitte zuerst einen Tag in der Tabelle auswählen.",
+                parent=self)
+            return
+        tag = t["tag"]
+        try:
+            detail = spesen_lib.tages_detail(self.info, tag, zeile=t)
+            text = spesen_lib.tagesnachweis_text(self.info, tag, zeile=t)
+        except Exception as e:
+            self.log("FEHLER beim Tagesdetail: %s" % e)
+            messagebox.showerror("Tagesdetail", str(e), parent=self)
+            return
+        self._tagesdetail_dialog(detail, text)
+
+    def _tagesdetail_dialog(self, detail, text):
+        """Dialog mit den Fahrzeugabschnitten und optionalem Tagesnachweis."""
+        tag = detail["tag"]
+        fenster = tk.Toplevel(self)
+        fenster.title("Tagesdetail %s" % spesen_lib._fmt(tag))
+        fenster.transient(self)
+        fenster.resizable(True, True)
+        fenster.grab_set()
+        stil.anwenden(fenster)
+        stil.hand_cursor(fenster)
+
+        rahmen = ttk.Frame(fenster, padding=(16, 14))
+        rahmen.pack(fill="both", expand=True)
+        rahmen.columnconfigure(0, weight=1)
+        rahmen.rowconfigure(4, weight=1)
+
+        ttk.Label(rahmen, text="Tagesdetail %s" % spesen_lib._fmt(tag),
+                  foreground=stil.NAVY,
+                  font=stil.schrift(stil.PT_TITEL, True)).grid(
+            row=0, column=0, sticky="w")
+        if detail["beginn"] or detail["ende"]:
+            kopf = ("Tag: %s – %s (Dauer %s)  ·  %d km  ·  Fahrzeug: %s"
+                    % (detail["beginn"] or "?", detail["ende"] or "?",
+                       detail["dauer"] or "?", detail["km"],
+                       detail["fahrzeug"] or "—"))
+        else:
+            kopf = ("Tag: %d km  ·  Fahrzeug: %s"
+                    % (detail["km"], detail["fahrzeug"] or "—"))
+        ttk.Label(rahmen, text=kopf).grid(
+            row=1, column=0, sticky="w", pady=(4, 4))
+        if detail.get("mehrere_fahrzeuge"):
+            ttk.Label(rahmen,
+                      text="An diesem Tag wurden mehrere Fahrzeuge genutzt.",
+                      foreground=stil.ROT,
+                      font=stil.schrift(stil.PT_KLEIN)).grid(
+                row=2, column=0, sticky="w", pady=(0, 6))
+        else:
+            ttk.Frame(rahmen, height=0).grid(row=2, column=0)
+
+        if detail["abschnitte"]:
+            spalten = (("von", "von", 70, "center"),
+                       ("bis", "bis", 70, "center"),
+                       ("dauer", "Dauer", 60, "e"),
+                       ("fzg", "Fahrzeug", 130, "w"),
+                       ("fin", "FIN", 140, "w"),
+                       ("km", "km", 60, "e"),
+                       ("hinweis", "Hinweis", 190, "w"))
+            baum = ttk.Treeview(rahmen, show="headings", height=6,
+                                columns=[s[0] for s in spalten])
+            for sid, titel, breite, anker in spalten:
+                baum.heading(sid, text=titel)
+                baum.column(sid, width=breite, anchor=anker)
+            baum.grid(row=3, column=0, sticky="nsew")
+            balken = ttk.Scrollbar(rahmen, orient="vertical",
+                                   command=baum.yview)
+            balken.grid(row=3, column=1, sticky="ns")
+            baum.configure(yscrollcommand=balken.set)
+            stil.zebra_konfigurieren(baum)
+            for a in detail["abschnitte"]:
+                hinweis = ("" if a.get("ganzer_zeitraum")
+                           else "Nutzung erstreckt sich über mehrere Tage")
+                baum.insert("", "end", values=(
+                    a["beginn"], a["ende"], a["dauer"], a["fahrzeug"],
+                    a["fin"] or "—", a["km"], hinweis))
+        else:
+            ttk.Label(rahmen, foreground=stil.GEDAEMPFT,
+                      text="Für diesen Tag sind keine Fahrzeugnutzungen "
+                           "(EF 0505) gespeichert.").grid(
+                row=3, column=0, sticky="w", pady=(4, 4))
+
+        fuss = ttk.Frame(rahmen)
+        fuss.grid(row=4, column=0, sticky="new", pady=(8, 0))
+        fuss.columnconfigure(0, weight=1)
+        summe = "Summe der Fahrzeugabschnitte: %d km" % detail["km_abschnitte"]
+        if detail["abschnitte"] and detail["km"] != detail["km_abschnitte"]:
+            summe += "  (Tageszeile: %d km)" % detail["km"]
+        ttk.Label(fuss, text=summe).grid(row=0, column=0, sticky="w")
+        vorschau = tk.Text(fuss, height=6, wrap="word", state="normal",
+                           font=stil.schrift_fest(stil.PT_KLEIN),
+                           background=stil.PANEL, foreground=stil.TEXT,
+                           relief="flat", borderwidth=0, padx=8, pady=6)
+        vorschau.insert("1.0", text)
+        vorschau.configure(state="disabled")
+        vorschau.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+
+        def speichern():
+            ordner = spesen_lib.pdf_ordner()
+            try:
+                ordner.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            ziel = filedialog.asksaveasfilename(
+                parent=fenster, title="Tagesnachweis speichern",
+                initialdir=str(ordner),
+                initialfile="Tagesnachweis_%s.txt" % tag.isoformat(),
+                defaultextension=".txt",
+                filetypes=[("Textdatei", "*.txt"), ("Alle Dateien", "*.*")])
+            if not ziel:
+                return
+            try:
+                Path(ziel).write_text(text + "\n", encoding="utf-8")
+            except OSError as e:
+                messagebox.showerror("Tagesnachweis", str(e), parent=fenster)
+                return
+            self.log("Tagesnachweis gespeichert: %s" % Path(ziel).name)
+
+        knoepfe = ttk.Frame(rahmen)
+        knoepfe.grid(row=5, column=0, columnspan=2, sticky="ew",
+                     pady=(12, 0))
+        ttk.Button(knoepfe, text="Tagesnachweis speichern …",
+                   command=speichern).pack(side="left")
+        ttk.Button(knoepfe, text="Schließen",
+                   command=fenster.destroy).pack(side="right")
+        fenster.bind("<Escape>", lambda _e: fenster.destroy())
+        fenster.update_idletasks()
+        stil.fenster_einpassen(
+            fenster, max(640, min(900, fenster.winfo_reqwidth())),
+            max(420, min(680, fenster.winfo_reqheight())),
+            parent=self, rand=20)
+        fenster.wait_window()
+
+    # ------------------------------------------------- Korrekturmodus
+
+    def _nachtmodus_vorbereiten(self):
+        """Nahverkehr: Naechte abfragen. Rueckgabe (ok, nacht_im_lkw)."""
+        nacht_im_lkw = self._nacht_im_lkw
+        if self._heim is not None and self.verkehr_var.get() == "nahverkehr":
+            if nacht_im_lkw is None:
+                naechte = spesen_lib.naechte_ausser_heimat(
+                    self.info, self._heim, log=self.log)
+                if naechte:
+                    nacht_im_lkw = self._naechte_fragen(naechte)
+                    if nacht_im_lkw is None:
+                        return False, None
+                    self._nacht_im_lkw = nacht_im_lkw
+                    self._fern_cache = None
+                    self._tabelle_aktualisieren()
+        return True, nacht_im_lkw
+
+    def _zeilen_fuer_zeitraum(self, zeitraum):
+        """Alle Zeilen einer Abrechnungsperiode (wie im PDF)."""
+        zeilen = [z for z in self._basiszeilen()
+                  if spesen_lib.abrechnungsperiode(z["tag"]) == zeitraum]
+        return spesen_lib.leere_raender_entfernen(zeilen)
+
+    def _plausibilitaet_bestaetigen(self, zeilen):
+        """Plausibilitaetspruefung vor dem Export; True = fortfahren."""
+        try:
+            befunde = spesen_lib.pruefe_plausibilitaet(self.info, zeilen)
+        except Exception as e:
+            self.log("WARNUNG: Plausibilitätsprüfung nicht möglich: %s" % e)
+            return True
+        if not befunde:
+            return True
+        text = spesen_lib.plausibilitaet_text(befunde)
+        self.log("Plausibilitätsprüfung: %d Befund(e)" % len(befunde))
+        for zeile in text.splitlines():
+            self.log("   " + zeile)
+        warnungen = sum(1 for b in befunde
+                        if b.get("stufe") == "warnung")
+        hinweise = len(befunde) - warnungen
+        anzeige = text if len(text) <= 4000 else (
+            text[:4000] + "\n… (gekürzt; alle Befunde im Protokoll)")
+        frage = ("Die Plausibilitätsprüfung meldet %d Warnung(en) und "
+                 "%d Hinweis(e):\n\n%s\n\nTrotzdem fortfahren?"
+                 % (warnungen, hinweise, anzeige))
+        return messagebox.askokcancel(
+            "Plausibilitätsprüfung", frage,
+            icon="warning" if warnungen else "info", parent=self)
+
+    def korrektur_vorschau(self):
+        """Vorschau alt/neu und ggf. Korrekturblatt fuer den Zeitraum."""
+        if not self.info:
+            return
+        if not self.name_var.get().strip():
+            messagebox.showwarning("Kopfdaten", "Bitte einen Namen eintragen.")
+            return
+        if self.heimat_var.get().strip() != self._heim_text:
+            messagebox.showwarning(
+                "Heimatort",
+                "Der Heimatort wurde geändert. Bitte zuerst „Prüfen“ "
+                "wählen, damit Vorschau und Spesenzettel übereinstimmen.")
+            return
+        zeitraum = self._gewaehlter_zeitraum()
+        if zeitraum is None:
+            messagebox.showinfo(
+                "Korrekturblatt",
+                "Bitte zuerst unter „Zeitraum“ eine einzelne "
+                "Abrechnungsperiode auswählen.")
+            return
+        ok, nacht_im_lkw = self._nachtmodus_vorbereiten()
+        if not ok:
+            return
+        von, bis = zeitraum
+        zeilen = self._zeilen_fuer_zeitraum(zeitraum)
+        if not zeilen:
+            messagebox.showinfo(
+                "Korrekturblatt",
+                "Für diesen Zeitraum sind keine Zeilen vorhanden.")
+            return
+        st = spesen_lib.load_state()
+        ks = spesen_lib.kartenstand(st, self.info["kartennummer"])
+        alt = spesen_lib.blatt_details(ks, von, bis)
+        if alt is None:
+            messagebox.showinfo(
+                "Korrekturblatt",
+                "Für den Zeitraum %s – %s ist noch kein gespeichertes "
+                "Blatt vorhanden. Bitte zuerst ein normales Blatt erstellen."
+                % (spesen_lib._fmt(von), spesen_lib._fmt(bis)))
+            return
+        neu = spesen_lib._blatt_details(zeilen)
+        vergleich = spesen_lib.vergleiche_blatt(alt["details"], neu)
+        if self._korrektur_dialog(zeitraum, alt, vergleich):
+            self._korrektur_erstellen(zeitraum, nacht_im_lkw)
+
+    def _korrektur_dialog(self, zeitraum, alt, vergleich):
+        """Dialog: Gegenueberstellung bisheriges/neues Blatt."""
+        von, bis = zeitraum
+        ergebnis = {"ok": False}
+        fenster = tk.Toplevel(self)
+        fenster.title("Korrekturblatt – %s bis %s"
+                      % (spesen_lib._fmt(von), spesen_lib._fmt(bis)))
+        fenster.transient(self)
+        fenster.resizable(True, True)
+        fenster.grab_set()
+        stil.anwenden(fenster)
+        stil.hand_cursor(fenster)
+        rahmen = ttk.Frame(fenster, padding=(16, 14))
+        rahmen.pack(fill="both", expand=True)
+        rahmen.columnconfigure(0, weight=1)
+        rahmen.rowconfigure(3, weight=1)
+
+        ttk.Label(rahmen, text="Korrekturvorschau %s – %s"
+                  % (spesen_lib._fmt(von), spesen_lib._fmt(bis)),
+                  foreground=stil.NAVY,
+                  font=stil.schrift(stil.PT_TITEL, True)).grid(
+            row=0, column=0, sticky="w", pady=(0, 4))
+        kopf = ("Bisheriges Blatt: %s%s\n"
+                "Gegenüberstellung: %d geändert, %d neu, %d entfernt, "
+                "%d unverändert · Kilometer: %d → %d km (%+d km)"
+                % (alt.get("datei") or "—",
+                   " (Quelle: %s)" % alt.get("quelle")
+                   if alt.get("quelle") else "",
+                   vergleich["geaendert"], vergleich["neu"],
+                   vergleich["entfernt"], vergleich["gleich"],
+                   vergleich["km_alt"], vergleich["km_neu"],
+                   vergleich["km_neu"] - vergleich["km_alt"]))
+        ttk.Label(rahmen, text=kopf, justify="left").grid(
+            row=1, column=0, sticky="w", pady=(0, 8))
+
+        spalten = (("tag", "Datum", 94, "center"),
+                   ("art", "Status", 78, "center"),
+                   ("ab", "Alt von", 62, "center"),
+                   ("ae", "Alt bis", 62, "center"),
+                   ("ad", "Alt Std.", 62, "e"),
+                   ("ak", "Alt km", 52, "e"),
+                   ("nb", "Neu von", 62, "center"),
+                   ("ne", "Neu bis", 62, "center"),
+                   ("nd", "Neu Std.", 62, "e"),
+                   ("nk", "Neu km", 52, "e"),
+                   ("felder", "Geändert", 190, "w"))
+        baum = ttk.Treeview(rahmen, show="headings", height=10,
+                            columns=[s[0] for s in spalten])
+        for sid, titel, breite, anker in spalten:
+            baum.heading(sid, text=titel)
+            baum.column(sid, width=breite, anchor=anker, minwidth=40)
+        baum.grid(row=3, column=0, sticky="nsew")
+        balken = ttk.Scrollbar(rahmen, orient="vertical",
+                               command=baum.yview)
+        balken.grid(row=3, column=1, sticky="ns")
+        baum.configure(yscrollcommand=balken.set)
+        stil.zebra_konfigurieren(baum)
+        feld_namen = {
+            "beginn": "Beginn", "ende": "Ende", "dauer": "Dauer",
+            "km": "km", "fahrzeug": "Fahrzeug", "weg": "Weg"}
+        for e in vergleich["eintraege"]:
+            a = e.get("alt") or {}
+            n = e.get("neu") or {}
+            tag = e.get("tag") or ""
+            try:
+                tag_text = spesen_lib._fmt(date.fromisoformat(tag))
+            except ValueError:
+                tag_text = tag
+            art_text = {"geaendert": "geändert", "neu": "neu",
+                        "entfernt": "entfernt"}.get(e["art"], e["art"])
+            geaendert = ", ".join(feld_namen.get(f, f)
+                                  for f in e.get("felder", [])) \
+                if e["art"] == "geaendert" else ""
+            baum.insert("", "end", values=(
+                tag_text, art_text, a.get("beginn", "—"),
+                a.get("ende", "—"), a.get("dauer", "—"),
+                a.get("km", "—"), n.get("beginn", "—"),
+                n.get("ende", "—"), n.get("dauer", "—"),
+                n.get("km", "—"), geaendert))
+        if not vergleich["eintraege"]:
+            ttk.Label(rahmen, foreground=stil.GEDAEMPFT,
+                      text="Keine Unterschiede zum gespeicherten Blatt — "
+                           "ein Korrekturblatt ist nicht erforderlich.").grid(
+                row=4, column=0, sticky="w", pady=(6, 0))
+        else:
+            ttk.Label(rahmen, foreground=stil.GEDAEMPFT,
+                      font=stil.schrift(stil.PT_KLEIN),
+                      text="Bisherige PDF-Dateien bleiben unverändert; das "
+                           "Korrekturblatt wird als neue Datei mit dem "
+                           "Vermerk „KORREKTURBLATT“ erzeugt.").grid(
+                row=4, column=0, sticky="w", pady=(6, 0))
+
+        def uebernehmen():
+            ergebnis["ok"] = True
+            fenster.destroy()
+
+        knoepfe = ttk.Frame(rahmen)
+        knoepfe.grid(row=5, column=0, columnspan=2, sticky="ew",
+                     pady=(12, 0))
+        ttk.Button(knoepfe,
+                   text="Zeitraum als Korrekturblatt neu berechnen",
+                   style="Akzent.TButton", command=uebernehmen,
+                   state="normal" if vergleich["eintraege"]
+                   else "disabled").pack(side="left")
+        ttk.Button(knoepfe, text="Abbrechen",
+                   command=fenster.destroy).pack(side="right")
+        fenster.bind("<Escape>", lambda _e: fenster.destroy())
+        fenster.update_idletasks()
+        stil.fenster_einpassen(
+            fenster, max(700, min(1080, fenster.winfo_reqwidth())),
+            max(420, min(640, fenster.winfo_reqheight())),
+            parent=self, rand=20)
+        fenster.wait_window()
+        return ergebnis["ok"]
+
+    def _korrektur_erstellen(self, zeitraum, nacht_im_lkw):
+        """Korrekturblatt als neue PDF erzeugen (Abrechnungsstand bleibt)."""
+        name = self.name_var.get().strip()
+        abteilung = self.abt_var.get().strip()
+        personal_nr = self.pnr_var.get().strip()
+        if not name:
+            messagebox.showwarning("Kopfdaten", "Bitte einen Namen eintragen.")
+            return
+        if self.heimat_var.get().strip() != self._heim_text:
+            messagebox.showwarning(
+                "Heimatort",
+                "Der Heimatort wurde geändert. Bitte zuerst „Prüfen“ wählen.")
+            return
+        zeilen = self._zeilen_fuer_zeitraum(zeitraum)
+        if not zeilen:
+            messagebox.showinfo("Korrekturblatt",
+                                "Für diesen Zeitraum sind keine Zeilen "
+                                "vorhanden.")
+            return
+        if not self._plausibilitaet_bestaetigen(zeilen):
+            return
+        self._fortschritt_an("Korrekturblatt wird erstellt …")
+        try:
+            dateien = spesen_lib.erstelle_spesenzettel(
+                self.info, name, abteilung, personal_nr,
+                force=self.force_var.get(), log=self.log,
+                heimat=self._heim_text, zeitraum=zeitraum,
+                nacht_im_lkw=nacht_im_lkw, korrektur=True)
+        except Exception as e:
+            self.log("FEHLER beim Erstellen des Korrekturblatts: %s" % e)
+            self.log(traceback.format_exc())
+            messagebox.showerror("Korrekturblatt", str(e))
+            return
+        finally:
+            self._fortschritt_aus()
+        self.kartenstaende = spesen_lib.load_state()["karten"]
+        self._tabelle_aktualisieren()
+        self._uebersicht_aktualisieren()
+        if dateien and self.oeffnen_var.get():
+            for pfad in dateien:
+                os.startfile(str(pfad))
+
     def erstellen(self):
         if not self.info:
             return
@@ -1782,18 +2673,11 @@ class App(tk.Tk):
                         "Blätter erstellt:\n\n%s\n\nFortsetzen?"
                         % (len(perioden), "\n".join(zeilen))):
                     return
-        nacht_im_lkw = None
-        if self._heim is not None and self.verkehr_var.get() == "nahverkehr":
-            if self._nacht_im_lkw is None:
-                naechte = spesen_lib.naechte_ausser_heimat(
-                    self.info, self._heim, log=self.log)
-                if naechte:
-                    self._nacht_im_lkw = self._naechte_fragen(naechte)
-                    if self._nacht_im_lkw is None:
-                        return
-                    self._fern_cache = None
-                    self._tabelle_aktualisieren()
-            nacht_im_lkw = self._nacht_im_lkw
+        ok, nacht_im_lkw = self._nachtmodus_vorbereiten()
+        if not ok:
+            return
+        if not self._plausibilitaet_bestaetigen(self._anzeige()):
+            return
         self._fortschritt_an("Spesenzettel wird erstellt …")
         try:
             dateien = spesen_lib.erstelle_spesenzettel(

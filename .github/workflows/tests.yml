@@ -1,8 +1,13 @@
-name: Tests
+name: Tests und Release
 
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -13,18 +18,85 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+          cache: "pip"
 
       - name: Abhaengigkeiten installieren
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      - name: Versionsangaben pruefen
+        run: python installer/version_verwalten.py --pruefen
+
       - name: Syntaxpruefung
         run: >
           python -m py_compile
           spesen_lib.py spesenzettel_gui.py spesen_daten.py
           kartendaten.py kartendaten_gui.py fahrerkarte.py
-          stil.py assets.py
+          stil.py assets.py version.py
 
       - name: Tests
         run: python -m unittest discover -s tests -v
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Abhaengigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller pillow
+
+      - name: Tag gegen version.py pruefen
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $version = python -c "import version; print(version.VERSION)"
+          if ("$tag" -ne "$version") {
+            Write-Error "Tag ${{ github.ref_name }} passt nicht zu version.py ($version)."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "SETUP_VERSION=$version"
+
+      - name: Inno Setup installieren
+        run: choco install innosetup -y --no-progress
+
+      - name: CardMaster LS.exe bauen
+        run: |
+          python installer/installer_icon.py
+          python installer/installer_grafiken.py
+          pyinstaller --noconfirm --clean --distpath installer/dist --workpath installer/build "installer/CardMaster LS.spec"
+
+      - name: Setup kompilieren
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { $iscc = "C:\Program Files\Inno Setup 6\ISCC.exe" }
+          & $iscc "installer\cardmaster.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $setup = "installer\Ausgabe\CardMaster-Setup-$env:SETUP_VERSION.exe"
+          if (!(Test-Path $setup)) { Write-Error "Setup fehlt: $setup"; exit 1 }
+
+      - name: Pruefsumme erzeugen
+        shell: pwsh
+        run: |
+          python installer/checksumme.py "installer/Ausgabe/CardMaster-Setup-$env:SETUP_VERSION.exe"
+          Get-Content "installer/Ausgabe/CardMaster-Setup-$env:SETUP_VERSION.exe.sha256"
+
+      - name: Release veroeffentlichen
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            installer/Ausgabe/CardMaster-Setup-${{ env.SETUP_VERSION }}.exe
+            installer/Ausgabe/CardMaster-Setup-${{ env.SETUP_VERSION }}.exe.sha256

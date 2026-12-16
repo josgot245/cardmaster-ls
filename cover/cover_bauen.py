@@ -1,16 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Druckfertige CD-Huellen-Grafiken fuer CardMaster LS 1.5.0.
+"""Druckfertige CD-Huellen-Grafiken fuer CardMaster LS.
 
 Erzeugt Frontcover, Rueckseite mit Ruecken und CD-Label als PNG (300 dpi)
 sowie eine gemeinsame PDF-Datei. Alle Masse in Millimetern, umgerechnet
-auf 300 dpi. Die Logos stammen aus dem Ordner assets.
+auf 300 dpi. Die Logos stammen aus dem Ordner assets. Die Versionsnummer
+kommt zentral aus version.py.
 """
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+PROJEKT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJEKT))
+from version import VERSION  # noqa: E402
 
 DPI = 300
 MM = DPI / 25.4  # Pixel pro Millimeter
@@ -37,7 +43,7 @@ SEGOE = SCHRIFT_ORDNER / "segoeui.ttf"
 SEGOE_BOLD = SCHRIFT_ORDNER / "segoeuib.ttf"
 
 AUSGABE = Path(__file__).resolve().parent
-ASSETS = AUSGABE.parent / "assets"
+ASSETS = PROJEKT / "assets"
 PRODUKTLOGO = ASSETS / "produktlogo_transparent.png"
 FIRMENLOGO = ASSETS / "firmenlogo_transparent.png"
 
@@ -183,7 +189,7 @@ def frontcover() -> Image.Image:
 
     zeichner.rectangle([x, y + mm(22), x + mm(52), y + mm(23.1)], fill=ROT_AKZENT)
 
-    text_abstand(zeichner, (x, y + mm(25.5)), "VERSION 1.5.0",
+    text_abstand(zeichner, (x, y + mm(25.5)), "VERSION %s" % VERSION,
                  schrift(SEGOE_BOLD, mm(4.2)), WEISS, abstand=mm(0.7))
 
     # Fusszeile
@@ -227,7 +233,7 @@ def rueckseite() -> Image.Image:
 
     ruecken_text((links_a + links_b) / 2, "CARDMASTER LS",
                  schrift(SEGOE_BOLD, mm(3.6)), WEISS, mm(0.6))
-    ruecken_text((rechts_a + rechts_b) / 2, "VERSION 1.5.0",
+    ruecken_text((rechts_a + rechts_b) / 2, "VERSION %s" % VERSION,
                  schrift(SEGOE, mm(3.2)), GRAU, mm(0.5))
 
     # Kopfband mit Produktlogo auf hellem Feld
@@ -241,7 +247,8 @@ def rueckseite() -> Image.Image:
                       int(feld[1] + (feld[3] - feld[1] - logo.height) / 2)), logo)
     text_abstand(zeichner, (panel_b - mm(8), rand + mm(6.2)), "INSTALLATIONS-CD",
                  schrift(SEGOE, mm(3.0)), (255, 225, 222), abstand=mm(0.4), anker="rs")
-    text_abstand(zeichner, (panel_b - mm(8), rand + mm(12.4)), "VERSION 1.5.0",
+    text_abstand(zeichner, (panel_b - mm(8), rand + mm(12.4)),
+                 "VERSION %s" % VERSION,
                  schrift(SEGOE_BOLD, mm(3.4)), WEISS, abstand=mm(0.5), anker="rs")
 
     # Spalten
@@ -255,18 +262,19 @@ def rueckseite() -> Image.Image:
     funktionen = [
         "Fahrerkarte auslesen und prüfen",
         "Spesenzettel automatisch befüllen",
-        "Tagesverlauf, Ringdiagramm, Verstöße",
-        "Heimatort-Suche auch ohne Internet",
-        "Nächte-Dialog mit Schnellauswahl",
+        "Korrekturblatt mit Vergleich alt/neu",
+        "Plausibilitätsprüfung vor dem Export",
+        "Tagesdetail und Fahrzeugabschnitte",
+        "Offline-Ortssuche und Nächte-Dialog",
         "Diagnose und dauerhaftes Protokoll",
     ]
-    y = y0 + mm(8)
+    y = y0 + mm(7.5)
     for eintrag in funktionen:
         zeichner.rectangle([spalte_links, y + mm(1.5),
                             spalte_links + mm(1.8), y + mm(3.3)], fill=GRUEN)
         zeichner.text((spalte_links + mm(4.2), y), eintrag,
                       font=schrift(SEGOE, mm(3.35)), fill=WEISS)
-        y += mm(7.4)
+        y += mm(6.5)
 
     text_abstand(zeichner, (spalte_rechts, y0), "SYSTEM",
                  schrift(SEGOE_BOLD, mm(3.4)), GRUEN, abstand=mm(0.9))
@@ -292,7 +300,8 @@ def rueckseite() -> Image.Image:
     fuss_y = hoehe - rand - mm(16)
     zeichner.line([panel_a + mm(9), fuss_y, panel_b - mm(9), fuss_y],
                   fill=(62, 75, 101), width=mm(0.3))
-    text_abstand(zeichner, (panel_a + mm(9), fuss_y + mm(3.2)), "VERSION 1.5.0",
+    text_abstand(zeichner, (panel_a + mm(9), fuss_y + mm(3.2)),
+                 "VERSION %s" % VERSION,
                  schrift(SEGOE_BOLD, mm(3.3)), WEISS, abstand=mm(0.5))
     text_abstand(zeichner, (panel_a + mm(9), fuss_y + mm(8.2)),
                  "© 2026 LS Logistik  •  Nur für den internen Gebrauch",
@@ -340,7 +349,8 @@ def cd_label() -> Image.Image:
 
     zeichner.rectangle([mitte[0] - mm(15), mitte[1] + mm(16),
                         mitte[0] + mm(15), mitte[1] + mm(17)], fill=ROT_AKZENT)
-    text_abstand(zeichner, (mitte[0], mitte[1] + mm(19.5)), "VERSION 1.5.0",
+    text_abstand(zeichner, (mitte[0], mitte[1] + mm(19.5)),
+                 "VERSION %s" % VERSION,
                  schrift(SEGOE_BOLD, mm(4.2)), WEISS, abstand=mm(0.7), anker="ms")
     text_abstand(zeichner, (mitte[0], mitte[1] + mm(29)), "LS LOGISTIK  •  2026",
                  schrift(SEGOE, mm(3.0)), GRAU_DUNKEL, abstand=mm(0.5), anker="ms")
@@ -366,7 +376,7 @@ def main():
         bild.save(AUSGABE / name, dpi=(DPI, DPI))
         print("%-28s %4d x %4d px" % (name, bild.width, bild.height))
 
-    pdf_pfad = AUSGABE / "CardMaster-LS-1.5.0-CD-Cover.pdf"
+    pdf_pfad = AUSGABE / ("CardMaster-LS-%s-CD-Cover.pdf" % VERSION)
     seiten[0][1].save(pdf_pfad, "PDF", resolution=DPI,
                       save_all=True,
                       append_images=[seiten[1][1], seiten[2][1]])
