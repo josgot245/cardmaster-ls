@@ -2455,27 +2455,21 @@ def lese_blatt_pdf(pfad, von=None, bis=None):
         text = "\n".join((seite.extract_text() or "") for seite in reader.pages)
     except Exception:
         return []
-    zeilen = [z.strip() for z in text.splitlines()]
+    # Je nach pypdf-Version stehen die Zellen einer Tabellenzeile in
+    # getrennten Zeilen oder (seit pypdf 7.4) in einer Zeile. Deshalb wird
+    # der gesamte Text whitespace-normalisiert und die Zeilen per Muster
+    # erkannt: Datum, Beginn, Ende, "Dienstfahrt (...)", Weg, Dauer.
+    flach = re.sub(r"\s+", " ", text).strip()
+    muster = re.compile(
+        r"(\d{2})\.(\d{2})\.\s+"
+        r"(\d{1,2}:\d{2})\s+(\d{1,2}:\d{2})\s+"
+        r"(?:Dienstfahrt\s*\([^)]*\))\s+"
+        r"(.*?)\s+(\d+:[0-5]\d)(?=\s|$)")
     details = []
-    uhr = re.compile(r"^\d{1,2}:\d{2}$")
-    datum = re.compile(r"^(\d{2})\.(\d{2})\.$")
-    dauer = re.compile(r"^\d+:[0-5]\d$")
-    i = 0
-    while i + 5 < len(zeilen):
-        m = datum.match(zeilen[i])
-        if not m:
-            i += 1
-            continue
-        tag_text, beginn, ende = zeilen[i], zeilen[i + 1], zeilen[i + 2]
-        if not (uhr.match(beginn) and uhr.match(ende)
-                and zeilen[i + 3].startswith("Dienstfahrt")):
-            i += 1
-            continue
-        weg = zeilen[i + 4]
-        dauer_text = zeilen[i + 5]
-        if not dauer.match(dauer_text):
-            i += 1
-            continue
+    for m in muster.finditer(flach):
+        beginn, ende = m.group(3), m.group(4)
+        weg = m.group(5).strip()
+        dauer_text = m.group(6)
         tag = None
         if von is not None and bis is not None:
             monat, tageszahl = int(m.group(2)), int(m.group(1))
@@ -2509,7 +2503,6 @@ def lese_blatt_pdf(pfad, von=None, bis=None):
             "fahrzeug": fahrzeug,
             "weg": weg,
         })
-        i += 6
     details.sort(key=lambda d: d.get("tag") or "")
     return details
 
