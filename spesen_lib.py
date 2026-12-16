@@ -1201,6 +1201,19 @@ def _km_abstand(lat1, lon1, lat2, lon2):
     return 2.0 * 6371.0 * math.asin(math.sqrt(a))
 
 
+def _lokal_versatz_minuten(tag):
+    """UTC-Offset (Minuten) fuer einen Kalendertag in Europe/Berlin.
+
+    Die Aktivitaetswechsel (EF 0504) speichern die Minuten seit
+    Mitternacht in UTC. Fuer die Anzeige im Formular muessen sie auf
+    Ortszeit umgerechnet werden (Sommerzeit +120, Winterzeit +60).
+    """
+    mittag = datetime.combine(tag, dtime(12, 0),
+                              tzinfo=spesen_daten.BERLIN)
+    versatz = mittag.utcoffset()
+    return int(versatz.total_seconds() // 60)
+
+
 def _arbeitsfenster(wechsel, ende_max=None):
     """Anwesenheitsfenster eines Tages aus den EF-0504-Wechseln.
 
@@ -1514,7 +1527,11 @@ def fernverkehr_zeilen(info, heim, radius_km=8.0, log=None,
 
     tage = []
     for d in tag_daten:
-        fenster = _arbeitsfenster(d["wechsel"], entnahme.get(d["tag"]))
+        # EF 0504 speichert Minuten in UTC; das Formular zeigt Ortszeit.
+        versatz = _lokal_versatz_minuten(d["tag"])
+        wechsel_lokal = [(minute + versatz, art)
+                         for minute, art in d["wechsel"]]
+        fenster = _arbeitsfenster(wechsel_lokal, entnahme.get(d["tag"]))
         if not fenster:
             continue
         hat_fahrt = any(art == ART_FAHRT for _minute, art in d["wechsel"])

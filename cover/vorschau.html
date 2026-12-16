@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>CardMaster LS 1.5.0 – CD-Cover</title>
+<style>
+  :root {
+    --navy: #242E45;
+    --rot: #9C1006;
+    --akzent: #B91D21;
+    --gruen: #94C11C;
+    --grau: #E8EAEF;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 32px 64px;
+    background: #F2F3F6;
+    color: #242E45;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  header { max-width: 1180px; margin: 0 auto 34px; }
+  .marke {
+    display: inline-block;
+    color: var(--gruen);
+    background: var(--navy);
+    padding: 5px 12px;
+    border-radius: 3px;
+    font-weight: 700;
+    letter-spacing: .16em;
+    font-size: 12px;
+  }
+  h1 { font-size: 34px; margin: 16px 0 6px; letter-spacing: -.01em; }
+  header p { margin: 0; color: #5A6274; font-size: 15px; }
+  .raster {
+    max-width: 1180px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 26px;
+  }
+  figure {
+    margin: 0;
+    background: #fff;
+    border: 1px solid #DDE0E6;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 8px 22px rgba(36,46,69,.07);
+  }
+  figure img { display: block; width: 100%; height: auto; }
+  figcaption { padding: 16px 18px 18px; }
+  figcaption strong { display: block; font-size: 15px; margin-bottom: 3px; }
+  figcaption span { color: #6B7280; font-size: 13px; }
+  .hinweis {
+    max-width: 1180px;
+    margin: 30px auto 0;
+    padding: 18px 22px;
+    background: var(--navy);
+    color: #E8EAEF;
+    border-left: 6px solid var(--gruen);
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.55;
+  }
+  .hinweis b { color: #fff; }
+  .farben { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .farbe { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #C9CFDB; }
+  .punkt { width: 16px; height: 16px; border-radius: 3px; display: inline-block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="marke">LS LOGISTIK</div>
+  <h1>CardMaster LS 1.5.0 – CD-Hüllen-Set</h1>
+  <p>Frontcover, Rückseite mit Rücken und CD-Label · druckfertig in 300 dpi</p>
+</header>
+
+<div class="raster">
+  <figure>
+    <img src="cardmaster_front.png" alt="Frontcover">
+    <figcaption><strong>Frontcover</strong><span>120 × 120 mm · 126 × 126 mm mit Beschnitt</span></figcaption>
+  </figure>
+  <figure>
+    <img src="cardmaster_rueckseite.png" alt="Rückseite mit Rücken">
+    <figcaption><strong>Rückseite + Rücken</strong><span>150 × 118 mm · zwei 6-mm-Rücken</span></figcaption>
+  </figure>
+  <figure>
+    <img src="cardmaster_label.png" alt="CD-Label">
+    <figcaption><strong>CD-Label</strong><span>120 mm Durchmesser · 300 dpi</span></figcaption>
+  </figure>
+</div>
+
+<div class="hinweis">
+  <b>Drucken:</b> auf 100 % / „Tatsächliche Größe“, ohne Seitenanpassung.
+  Alles liegt zusätzlich als <b>CardMaster-LS-1.5.0-CD-Cover.pdf</b> bereit.
+  <div class="farben">
+    <span class="farbe"><i class="punkt" style="background:#242E45"></i>Navy #242E45</span>
+    <span class="farbe"><i class="punkt" style="background:#9C1006"></i>Rot #9C1006</span>
+    <span class="farbe"><i class="punkt" style="background:#B91D21"></i>Akzent #B91D21</span>
+    <span class="farbe"><i class="punkt" style="background:#94C11C"></i>Grün #94C11C</span>
+  </div>
+</div>
+</body>
+</html>
